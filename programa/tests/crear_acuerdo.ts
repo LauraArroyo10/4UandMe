@@ -11,7 +11,6 @@ import {
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { expect } from "chai";
-import { createHash } from "node:crypto";
 import { FourUMe } from "../target/types/four_u_me";
 
 describe("4U&Me", () => {
@@ -66,6 +65,7 @@ describe("4U&Me", () => {
 
   async function createTestTokenAccount(tokenMint: PublicKey, owner: PublicKey, allowOwnerOffCurve = false) {
     const address = getAssociatedTokenAddressSync(tokenMint, owner, allowOwnerOffCurve);
+    if (await provider.connection.getAccountInfo(address)) return address;
     const instruction = createAssociatedTokenAccountInstruction(
       freelancer.publicKey,
       address,
@@ -101,93 +101,12 @@ describe("4U&Me", () => {
     };
   }
 
-  function encodeLegacyAgreement(
-    agreementId: number,
-    contractHashIndependentCreatedAt: number,
-    bump: number,
-    vaultAuthorityBump: number,
-  ) {
-    const u64 = (value: number) => {
-      const buffer = Buffer.alloc(8);
-      buffer.writeBigUInt64LE(BigInt(value));
-      return buffer;
-    };
-    const i64 = (value: number) => {
-      const buffer = Buffer.alloc(8);
-      buffer.writeBigInt64LE(BigInt(value));
-      return buffer;
-    };
-    const u8 = (value: number) => Buffer.from([value]);
-    const advance = Buffer.concat([
-      u8(0), Buffer.alloc(32), i64(0), Buffer.alloc(32), i64(0), u8(0), u8(0), u8(0),
-    ]);
-    const serialized = Buffer.concat([
-      createHash("sha256").update("account:Agreement").digest().subarray(0, 8),
-      u64(agreementId), client.publicKey.toBuffer(), freelancer.publicKey.toBuffer(),
-      mediator.toBuffer(), mint.toBuffer(), u64(100_000_000), u64(0), u64(0),
-      u64(25_000_000), u8(2), i64(60), u8(0), i64(contractHashIndependentCreatedAt),
-      u8(bump), u8(vaultAuthorityBump), u32(2), advance, advance,
-    ]);
-    const allocated = Buffer.alloc(8_600);
-    serialized.copy(allocated);
-    return allocated;
-  }
-
-  function u32(value: number) {
-    const buffer = Buffer.alloc(4);
-    buffer.writeUInt32LE(value);
-    return buffer;
-  }
-
-  async function installLegacyAgreement(agreementId: number) {
-    const id = new anchor.BN(agreementId);
-    const derived = await deriveAccounts(id);
-    const lamports = await provider.connection.getMinimumBalanceForRentExemption(8_600);
-    const response = await fetch(provider.connection.rpcEndpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "install-legacy-agreement",
-        method: "surfnet_setAccount",
-        params: [derived.agreement.toBase58(), {
-          lamports,
-          data: encodeLegacyAgreement(
-            agreementId,
-            1_700_000_000,
-            derived.bump,
-            derived.vaultAuthorityBump,
-          ).toString("hex"),
-          owner: program.programId.toBase58(),
-          executable: false,
-        }],
-      }),
-    });
-    const result = await response.json() as { error?: { message: string } };
-    if (result.error) throw new Error(result.error.message);
-    return derived;
-  }
-
-  async function migrateAgreement(agreementId: number, contractHash: Buffer, signer = freelancer) {
-    const derived = await deriveAccounts(new anchor.BN(agreementId));
-    const signers = signer.publicKey.equals(freelancer.publicKey) ? [] : [signer];
-    return program.methods
-      .migrarAcuerdo(Array.from(contractHash))
-      .accountsStrict({
-        freelancer: signer.publicKey,
-        agreement: derived.agreement,
-        systemProgram: SystemProgram.programId,
-      })
-      .signers(signers)
-      .rpc();
-  }
-
   async function createAgreement(
     agreementId: number,
     totalAmount = 100_000_000,
     advancesCount = 2,
     reviewWindowSeconds = 60,
-    contractHash = Buffer.alloc(32, 0),
+    contractHash = Buffer.alloc(32, 1),
   ) {
     const id = new anchor.BN(agreementId);
     const derived = await deriveAccounts(id);
@@ -290,6 +209,63 @@ describe("4U&Me", () => {
       .rpc();
   }
 
+  async function withdrawApproved(
+    agreementId: number,
+    signer = freelancer,
+    tokenMint = mint,
+    destination = getAssociatedTokenAddressSync(tokenMint, signer.publicKey),
+  ) {
+    const derived = await deriveAccounts(new anchor.BN(agreementId), tokenMint);
+    const signers = signer.publicKey.equals(freelancer.publicKey) ? [] : [signer];
+    return (program.methods as any)
+      .retirar()
+      .accountsStrict({
+        freelancer: signer.publicKey,
+        agreement: derived.agreement,
+        mint: tokenMint,
+        freelancerTokenAccount: destination,
+        vaultAuthority: derived.vaultAuthority,
+        custody: derived.custody,
+        tokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .signers(signers)
+      .rpc();
+  }
+
+  async function setAgreementStateLocally(agreementId: number, state: string) {
+    const derived = await deriveAccounts(new anchor.BN(agreementId));
+    const accountInfo = await provider.connection.getAccountInfo(derived.agreement);
+    const data = Buffer.from(accountInfo!.data);
+    // AgreementStatus is the one-byte enum after fixed-width fields in Agreement V2.
+    const stateOffset = 8 + 8 + 4 * 32 + 4 * 8 + 1 + 8;
+    const stateValues: Record<string, number> = {
+      fondeado: 2,
+      pausado: 3,
+      enDisputa: 4,
+      cerrado: 5,
+    };
+    const stateValue = stateValues[state];
+    if (stateValue === undefined) throw new Error(`Unsupported test state: ${state}`);
+    data[stateOffset] = stateValue;
+    const response = await fetch(provider.connection.rpcEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "set-agreement-state-for-test",
+        method: "surfnet_setAccount",
+        params: [derived.agreement.toBase58(), {
+          lamports: accountInfo!.lamports,
+          data: data.toString("hex"),
+          owner: program.programId.toBase58(),
+          executable: false,
+        }],
+      }),
+    });
+    const result = await response.json() as { error?: { message: string } };
+    if (result.error) throw new Error(result.error.message);
+  }
+
   async function surfpoolTimeTravel(absoluteTimestamp: number) {
     const response = await fetch(provider.connection.rpcEndpoint, {
       method: "POST",
@@ -344,45 +320,6 @@ describe("4U&Me", () => {
     expect(custody.amount.toString()).to.equal("0");
   });
 
-  it("migra una cuenta V1 preservando sus datos y topando la renta del nuevo layout", async () => {
-    const id = newAgreementId();
-    const hash = Buffer.alloc(32, 77);
-    const derived = await installLegacyAgreement(id);
-    const legacy = await provider.connection.getAccountInfo(derived.agreement);
-    expect(legacy?.data.length).to.equal(8_600);
-
-    await migrateAgreement(id, hash);
-
-    const migrated = await program.account.agreement.fetch(derived.agreement);
-    const accountInfo = await provider.connection.getAccountInfo(derived.agreement);
-    expect(accountInfo?.data.length).to.equal(8_688);
-    expect(accountInfo?.lamports).to.be.at.least(await provider.connection.getMinimumBalanceForRentExemption(8_688));
-    expect(migrated.agreementId.toString()).to.equal(String(id));
-    expect(migrated.client.equals(client.publicKey)).to.equal(true);
-    expect(migrated.freelancer.equals(freelancer.publicKey)).to.equal(true);
-    expect(migrated.mediator.equals(mediator)).to.equal(true);
-    expect(migrated.totalAmount.toString()).to.equal("100000000");
-    expect(migrated.state).to.deep.equal({ creado: {} });
-    expect(migrated.advances).to.have.length(2);
-    expect(migrated.contractHash).to.deep.equal(Array.from(hash));
-    expect(migrated.withdrawnAmount.toString()).to.equal("0");
-    expect(migrated.disputedAmount.toString()).to.equal("0");
-    expect(migrated.disputeOpenedAt.toString()).to.equal("0");
-  });
-
-  it("rechaza migración con una wallet distinta al freelancer guardado", async () => {
-    const id = newAgreementId();
-    await installLegacyAgreement(id);
-    await expectRejected(() => migrateAgreement(id, Buffer.alloc(32, 1), otherWallet));
-  });
-
-  it("rechaza migrar dos veces una cuenta V1", async () => {
-    const id = newAgreementId();
-    await installLegacyAgreement(id);
-    await migrateAgreement(id, Buffer.alloc(32, 2));
-    await expectRejected(() => migrateAgreement(id, Buffer.alloc(32, 3)));
-  });
-
   it("rechaza menos de dos avances y una cantidad impar", async () => {
     for (const [amount, count] of [
       [100_000_000, 1],
@@ -395,6 +332,100 @@ describe("4U&Me", () => {
   it("rechaza un monto que no se puede repartir exactamente entre los avances", async () => {
     await expectRejected(() => createAgreement(newAgreementId(), 100_000_002, 2));
   });
+
+  it("rechaza un contract_hash compuesto solo por ceros", async () => {
+    await expectRejected(() =>
+      createAgreement(newAgreementId(), 100_000_000, 2, 60, Buffer.alloc(32, 0)),
+    );
+  });
+
+  it("mantiene contract_hash inmutable durante el ciclo del acuerdo", async () => {
+    const id = newAgreementId();
+    const hash = Buffer.alloc(32, 93);
+    const derived = await deriveAccounts(new anchor.BN(id));
+    await createAgreement(id, 100_000_000, 2, 60, hash);
+    await acceptAgreement(id);
+    await depositTranche(id);
+    await deliverAdvance(id, 0, Buffer.alloc(32, 3));
+    await approveAdvance(id, 0);
+
+    const agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(Array.from(agreement.contractHash)).to.deep.equal(Array.from(hash));
+  });
+
+  it("retirar exige al freelancer, fondos aprobados y el tramo completo en Fondeado", async () => {
+    const id = newAgreementId();
+    await createAgreement(id);
+    await acceptAgreement(id);
+    await depositTranche(id);
+    const derived = await deriveAccounts(new anchor.BN(id));
+
+    await expectRejected(() => withdrawApproved(id));
+    await deliverAdvance(id, 0, Buffer.alloc(32, 4));
+    await approveAdvance(id, 0);
+    await expectRejected(() => withdrawApproved(id, otherWallet));
+    await expectRejected(() => withdrawApproved(id));
+
+    const agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.withdrawnAmount.toString()).to.equal("0");
+    expect((await getAccount(provider.connection, derived.custody)).amount.toString()).to.equal("50000000");
+  });
+
+  it("retirar paga una sola vez todo el tramo aprobado y valida mint, custodia y destino", async () => {
+    const id = newAgreementId();
+    await createAgreement(id);
+    await acceptAgreement(id);
+    await depositTranche(id);
+    await deliverAdvance(id, 0, Buffer.alloc(32, 5));
+    await approveAdvance(id, 0);
+    await deliverAdvance(id, 1, Buffer.alloc(32, 6));
+    await approveAdvance(id, 1);
+
+    const derived = await deriveAccounts(new anchor.BN(id));
+    await expectRejected(() => withdrawApproved(id, freelancer, alternateMint));
+    await expectRejected(() => withdrawApproved(id, freelancer, mint, otherTokenAccount));
+
+    const destination = getAssociatedTokenAddressSync(mint, freelancer.publicKey);
+    await createTestTokenAccount(mint, freelancer.publicKey);
+    await withdrawApproved(id);
+
+    let agreement = await program.account.agreement.fetch(derived.agreement);
+    let custody = await getAccount(provider.connection, derived.custody);
+    expect(agreement.withdrawnAmount.toString()).to.equal("50000000");
+    expect(agreement.advances.every((advance) => advance.withdrawn)).to.equal(true);
+    expect(custody.amount.toString()).to.equal("0");
+    expect((await getAccount(provider.connection, destination)).amount.toString()).to.equal("50000000");
+
+    await expectRejected(() => withdrawApproved(id));
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    custody = await getAccount(provider.connection, derived.custody);
+    expect(agreement.withdrawnAmount.toString()).to.equal("50000000");
+    expect(custody.amount.toString()).to.equal("0");
+  });
+
+  for (const state of ["pausado", "enDisputa", "cerrado"]) {
+    it(`permite retirar solo avances aprobados en estado ${state}`, async () => {
+      const id = newAgreementId();
+      await createAgreement(id);
+      await acceptAgreement(id);
+      await depositTranche(id);
+      await deliverAdvance(id, 0, Buffer.alloc(32, 7));
+      await approveAdvance(id, 0);
+      await setAgreementStateLocally(id, state);
+
+      const derived = await deriveAccounts(new anchor.BN(id));
+      const destination = await createTestTokenAccount(mint, freelancer.publicKey);
+      const balanceBefore = (await getAccount(provider.connection, destination)).amount;
+      await withdrawApproved(id);
+      const agreement = await program.account.agreement.fetch(derived.agreement);
+      expect(agreement.withdrawnAmount.toString()).to.equal("25000000");
+      expect(agreement.advances[0].withdrawn).to.equal(true);
+      expect(agreement.advances[1].withdrawn).to.equal(false);
+      expect((await getAccount(provider.connection, derived.custody)).amount.toString()).to.equal("25000000");
+      const balanceAfter = (await getAccount(provider.connection, destination)).amount;
+      expect((balanceAfter - balanceBefore).toString()).to.equal("25000000");
+    });
+  }
 
   it("aceptar_acuerdo requiere al cliente y solo cambia Creado a Aceptado", async () => {
     const id = newAgreementId();

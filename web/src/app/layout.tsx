@@ -3,8 +3,8 @@ import './globals.css';
 import { Providers } from './providers';
 
 export const metadata: Metadata = {
-  title: '4U&Me | Crear acuerdo',
-  description: 'Crea un acuerdo de trabajo con pagos por avances en Solana devnet.',
+  title: '4U&Me | Tu cuenta',
+  description: 'Inicia sesión con tu wallet Solana y crea tu perfil en 4U&Me.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

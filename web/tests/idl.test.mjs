@@ -20,6 +20,7 @@ test('crear_acuerdo usa los argumentos esperados para la demo', () => {
   assert.deepEqual(args.map(({ name, type }) => [name, type]), [
     ['client', 'pubkey'], ['mediator', 'pubkey'], ['agreement_id', 'u64'],
     ['total_amount', 'u64'], ['advance_count', 'u8'], ['review_window_seconds', 'i64'],
+    ['contract_hash', { array: ['u8', 32] }],
   ]);
   assert.equal(100 * 10 ** 6, 100_000_000, '100 tokens corresponden a 100.000.000 unidades mínimas');
 });
