@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_lang::system_program as anchor_system_program;
 use anchor_spl::{
     associated_token::AssociatedToken,
     token::{self, Mint, Token, TokenAccount, Transfer},
@@ -21,6 +22,7 @@ pub mod four_u_me {
         total_amount: u64,
         advance_count: u8,
         review_window_seconds: i64,
+        contract_hash: [u8; 32],
     ) -> Result<()> {
         let freelancer = ctx.accounts.freelancer.key();
 
@@ -79,11 +81,19 @@ pub mod four_u_me {
         agreement.amount_per_advance = amount_per_advance;
         agreement.advance_count = advance_count;
         agreement.review_window_seconds = review_window_seconds;
+        agreement.contract_hash = contract_hash;
         agreement.state = AgreementStatus::Creado;
         agreement.created_at = Clock::get()?.unix_timestamp;
         agreement.bump = ctx.bumps.agreement;
         agreement.vault_authority_bump = ctx.bumps.vault_authority;
         agreement.advances = advances;
+        agreement.withdrawn_amount = 0;
+        agreement.disputed_amount = 0;
+        agreement.dispute_client_amount = 0;
+        agreement.dispute_freelancer_amount = 0;
+        agreement.dispute_opened_at = 0;
+        agreement.dispute_deadline = 0;
+        agreement.dispute_resolved_at = 0;
 
         emit!(AgreementCreated {
             agreement: agreement.key(),
@@ -96,8 +106,114 @@ pub mod four_u_me {
             amount_per_advance,
             advance_count,
             review_window_seconds,
+            contract_hash,
             created_at: agreement.created_at,
         });
+        Ok(())
+    }
+
+    pub fn migrar_acuerdo(
+        ctx: Context<MigrarAcuerdo>,
+        contract_hash: [u8; 32],
+    ) -> Result<()> {
+        let agreement_info = ctx.accounts.agreement.to_account_info();
+        require_keys_eq!(
+            *agreement_info.owner,
+            crate::ID,
+            AgreementError::InvalidAccountOwner
+        );
+
+        let legacy = {
+            let data = agreement_info.try_borrow_data()?;
+            if data.len() == AGREEMENT_ACCOUNT_SPACE {
+                return err!(AgreementError::AlreadyMigrated);
+            }
+            require!(
+                data.len() == AGREEMENT_V1_ACCOUNT_SPACE,
+                AgreementError::InvalidLegacyAccount
+            );
+            require!(
+                data[..8] == Agreement::DISCRIMINATOR[..],
+                AgreementError::InvalidLegacyAccount
+            );
+            let mut serialized = &data[8..];
+            AgreementV1::deserialize(&mut serialized)
+                .map_err(|_| error!(AgreementError::InvalidLegacyAccount))?
+        };
+
+        require_keys_eq!(
+            ctx.accounts.freelancer.key(),
+            legacy.freelancer,
+            AgreementError::InvalidAuthority
+        );
+        let agreement_id_bytes = legacy.agreement_id.to_le_bytes();
+        let (expected_agreement, expected_bump) = Pubkey::find_program_address(
+            &[
+                b"agreement",
+                legacy.freelancer.as_ref(),
+                agreement_id_bytes.as_ref(),
+            ],
+            ctx.program_id,
+        );
+        require_keys_eq!(
+            agreement_info.key(),
+            expected_agreement,
+            AgreementError::InvalidAgreementPda
+        );
+        require!(legacy.bump == expected_bump, AgreementError::InvalidAgreementPda);
+        let (_, expected_vault_bump) = Pubkey::find_program_address(
+            &[b"vault-authority", agreement_info.key().as_ref()],
+            ctx.program_id,
+        );
+        require!(
+            legacy.vault_authority_bump == expected_vault_bump,
+            AgreementError::InvalidAgreementPda
+        );
+
+        let required_lamports = Rent::get()?.minimum_balance(AGREEMENT_ACCOUNT_SPACE);
+        let top_up = required_lamports.saturating_sub(agreement_info.lamports());
+        if top_up > 0 {
+            anchor_system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.key(),
+                    anchor_system_program::Transfer {
+                        from: ctx.accounts.freelancer.to_account_info(),
+                        to: agreement_info.clone(),
+                    },
+                ),
+                top_up,
+            )?;
+        }
+
+        agreement_info.resize(AGREEMENT_ACCOUNT_SPACE)?;
+        let migrated = Agreement {
+            agreement_id: legacy.agreement_id,
+            client: legacy.client,
+            freelancer: legacy.freelancer,
+            mediator: legacy.mediator,
+            mint: legacy.mint,
+            total_amount: legacy.total_amount,
+            funded_amount: legacy.funded_amount,
+            claimable_amount: legacy.claimable_amount,
+            amount_per_advance: legacy.amount_per_advance,
+            advance_count: legacy.advance_count,
+            review_window_seconds: legacy.review_window_seconds,
+            state: legacy.state,
+            created_at: legacy.created_at,
+            bump: legacy.bump,
+            vault_authority_bump: legacy.vault_authority_bump,
+            advances: legacy.advances,
+            contract_hash,
+            withdrawn_amount: 0,
+            disputed_amount: 0,
+            dispute_client_amount: 0,
+            dispute_freelancer_amount: 0,
+            dispute_opened_at: 0,
+            dispute_deadline: 0,
+            dispute_resolved_at: 0,
+        };
+        let mut data = agreement_info.try_borrow_mut_data()?;
+        migrated.try_serialize(&mut &mut data[..])?;
         Ok(())
     }
 
@@ -307,6 +423,17 @@ pub struct CrearAcuerdo<'info> {
 }
 
 #[derive(Accounts)]
+pub struct MigrarAcuerdo<'info> {
+    pub freelancer: Signer<'info>,
+
+    /// CHECK: Owner, legacy data layout and PDA seeds are verified in the handler.
+    #[account(mut)]
+    pub agreement: UncheckedAccount<'info>,
+
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 pub struct AceptarAcuerdo<'info> {
     pub client: Signer<'info>,
 
@@ -394,7 +521,39 @@ pub struct Agreement {
     pub vault_authority_bump: u8,
     #[max_len(100)]
     pub advances: Vec<Advance>,
+    pub contract_hash: [u8; 32],
+    pub withdrawn_amount: u64,
+    pub disputed_amount: u64,
+    pub dispute_client_amount: u64,
+    pub dispute_freelancer_amount: u64,
+    pub dispute_opened_at: i64,
+    pub dispute_deadline: i64,
+    pub dispute_resolved_at: i64,
 }
+
+#[derive(AnchorSerialize, AnchorDeserialize, InitSpace)]
+pub struct AgreementV1 {
+    pub agreement_id: u64,
+    pub client: Pubkey,
+    pub freelancer: Pubkey,
+    pub mediator: Pubkey,
+    pub mint: Pubkey,
+    pub total_amount: u64,
+    pub funded_amount: u64,
+    pub claimable_amount: u64,
+    pub amount_per_advance: u64,
+    pub advance_count: u8,
+    pub review_window_seconds: i64,
+    pub state: AgreementStatus,
+    pub created_at: i64,
+    pub bump: u8,
+    pub vault_authority_bump: u8,
+    #[max_len(100)]
+    pub advances: Vec<Advance>,
+}
+
+const AGREEMENT_V1_ACCOUNT_SPACE: usize = 8 + AgreementV1::INIT_SPACE;
+const AGREEMENT_ACCOUNT_SPACE: usize = 8 + Agreement::INIT_SPACE;
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, InitSpace)]
 pub struct Advance {
@@ -437,11 +596,22 @@ pub struct AgreementCreated {
     pub amount_per_advance: u64,
     pub advance_count: u8,
     pub review_window_seconds: i64,
+    pub contract_hash: [u8; 32],
     pub created_at: i64,
 }
 
 #[error_code]
 pub enum AgreementError {
+    #[msg("The agreement account is not owned by this program")]
+    InvalidAccountOwner,
+    #[msg("The account does not contain the supported legacy agreement layout")]
+    InvalidLegacyAccount,
+    #[msg("Only the freelancer stored in the agreement may migrate it")]
+    InvalidAuthority,
+    #[msg("The agreement address or its PDA bumps do not match the stored data")]
+    InvalidAgreementPda,
+    #[msg("The agreement has already been migrated")]
+    AlreadyMigrated,
     #[msg("Client, freelancer, and mediator must be different wallets")]
     InvalidParticipants,
     #[msg("Advance count must be even, at least 2, and no greater than 100")]
