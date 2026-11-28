@@ -1,0 +1,25 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Solana keypairs
+**/keypairs/*.json
+**/wallets/*.json
+**/keys/*.json
+**/*keypair*.json
+**/id.json
+
+# Anchor / Rust build output
+target/
+**/target/
+
+# Node / Next.js output
+node_modules/
+**/node_modules/
+web/.next/
+web/out/
+web/build/
+
+# Local tooling
+.DS_Store
