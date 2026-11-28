@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 use anchor_spl::{
     associated_token::AssociatedToken,
-    token::{Mint, Token, TokenAccount},
+    token::{self, Mint, Token, TokenAccount, Transfer},
 };
 
 declare_id!("A46C1XwWCWWFskrgU2SF9axafDGeS9nZfszAWfwJ2bRR");
@@ -94,6 +94,52 @@ pub mod four_u_me {
         });
         Ok(())
     }
+
+    pub fn aceptar_acuerdo(ctx: Context<AceptarAcuerdo>) -> Result<()> {
+        let agreement = &mut ctx.accounts.agreement;
+        require!(
+            agreement.state == AgreementStatus::Creado,
+            AgreementError::InvalidState
+        );
+        agreement.state = AgreementStatus::Aceptado;
+        Ok(())
+    }
+
+    pub fn depositar_tramo(ctx: Context<DepositarTramo>) -> Result<()> {
+        let agreement = &ctx.accounts.agreement;
+        require!(
+            agreement.state == AgreementStatus::Aceptado,
+            AgreementError::InvalidState
+        );
+        require!(agreement.funded_amount == 0, AgreementError::AlreadyFunded);
+        require!(agreement.total_amount % 2 == 0, AgreementError::InvalidAmount);
+
+        let deposit_amount = agreement
+            .total_amount
+            .checked_div(2)
+            .ok_or(AgreementError::ArithmeticOverflow)?;
+        require!(deposit_amount > 0, AgreementError::InvalidAmount);
+
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.key(),
+                Transfer {
+                    from: ctx.accounts.client_token_account.to_account_info(),
+                    to: ctx.accounts.custody.to_account_info(),
+                    authority: ctx.accounts.client.to_account_info(),
+                },
+            ),
+            deposit_amount,
+        )?;
+
+        let agreement = &mut ctx.accounts.agreement;
+        agreement.funded_amount = agreement
+            .funded_amount
+            .checked_add(deposit_amount)
+            .ok_or(AgreementError::ArithmeticOverflow)?;
+        agreement.state = AgreementStatus::Fondeado;
+        Ok(())
+    }
 }
 
 #[derive(Accounts)]
@@ -144,6 +190,50 @@ pub struct CrearAcuerdo<'info> {
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct AceptarAcuerdo<'info> {
+    pub client: Signer<'info>,
+
+    #[account(mut, has_one = client)]
+    pub agreement: Account<'info, Agreement>,
+}
+
+#[derive(Accounts)]
+pub struct DepositarTramo<'info> {
+    pub client: Signer<'info>,
+
+    #[account(mut, has_one = client, has_one = mint)]
+    pub agreement: Account<'info, Agreement>,
+
+    #[account(mint::decimals = USDC_DECIMALS)]
+    pub mint: Account<'info, Mint>,
+
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = client,
+        associated_token::token_program = token_program
+    )]
+    pub client_token_account: Account<'info, TokenAccount>,
+
+    /// CHECK: This PDA is constrained by seeds and is only the authority of the program custody ATA.
+    #[account(
+        seeds = [b"vault-authority", agreement.key().as_ref()],
+        bump = agreement.vault_authority_bump
+    )]
+    pub vault_authority: UncheckedAccount<'info>,
+
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = vault_authority,
+        associated_token::token_program = token_program
+    )]
+    pub custody: Account<'info, TokenAccount>,
+
+    pub token_program: Program<'info, Token>,
 }
 
 #[account]
@@ -218,4 +308,8 @@ pub enum AgreementError {
     InvalidReviewWindow,
     #[msg("Checked arithmetic operation overflowed")]
     ArithmeticOverflow,
+    #[msg("The agreement is not in the state required for this instruction")]
+    InvalidState,
+    #[msg("The agreement tranche was already funded")]
+    AlreadyFunded,
 }
