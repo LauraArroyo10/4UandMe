@@ -1,0 +1,9 @@
+{
+  "idl": "../programa/target/idl/four_u_me.json",
+  "scripts": {
+    "js": {
+      "from": "@codama/renderers-js",
+      "args": [".", { "syncPackageJson": false }]
+    }
+  }
+}
