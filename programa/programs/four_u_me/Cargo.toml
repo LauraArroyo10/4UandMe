@@ -1,0 +1,21 @@
+[package]
+name = "four_u_me"
+version = "0.1.0"
+description = "Programa de acuerdos de 4U&Me"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "four_u_me"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "=1.2.2"
+anchor-spl = { version = "=1.2.2", features = ["associated_token", "token"] }

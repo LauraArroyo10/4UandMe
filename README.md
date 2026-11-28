@@ -14,4 +14,15 @@ La configuración local usa Solana devnet. Anchor está fijado en la versión `1
 
 ## Estado
 
-Preparación inicial completada. El código de la aplicación todavía no se ha creado.
+Preparación inicial y token de prueba completados. El programa Anchor y el frontend Next.js siguen pendientes de implementación.
+
+## Token de prueba
+
+Mint SPL simulado en devnet, con 6 decimales; la autoridad de emisión es la wallet del mediador.
+
+Dirección mint del token de prueba: 58er3Hab2HdNsNrrAFYhARZuK9yEVYzYx5piUaxK4FZY
+
+Para crear o verificar el token: `bash programa/scripts/create_test_usdc.sh`.
+
+
+

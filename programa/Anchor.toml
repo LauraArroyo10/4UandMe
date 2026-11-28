@@ -1,0 +1,19 @@
+[toolchain]
+anchor_version = "1.2.2"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.devnet]
+four_u_me = "A46C1XwWCWWFskrgU2SF9axafDGeS9nZfszAWfwJ2bRR"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
+
+[hooks]
+
+[scripts]
+test = "npm test"
+
