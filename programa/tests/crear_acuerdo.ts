@@ -45,7 +45,7 @@ describe("4U&Me", () => {
       mint,
       clientTokenAccount,
       freelancer,
-      100_000_000,
+      1_000_000_000,
     );
 
     otherTokenAccount = await createTestTokenAccount(mint, otherWallet.publicKey);
@@ -162,6 +162,62 @@ describe("4U&Me", () => {
       .rpc();
   }
 
+  async function deliverAdvance(
+    agreementId: number,
+    index: number,
+    hash: Buffer,
+    signer = freelancer,
+  ) {
+    const derived = await deriveAccounts(new anchor.BN(agreementId));
+    const signers = signer.publicKey.equals(freelancer.publicKey) ? [] : [signer];
+    return program.methods
+      .entregarAvance(index, Array.from(hash))
+      .accountsStrict({
+        freelancer: signer.publicKey,
+        agreement: derived.agreement,
+      })
+      .signers(signers)
+      .rpc();
+  }
+
+  async function approveAdvance(agreementId: number, index: number, signer = client) {
+    const derived = await deriveAccounts(new anchor.BN(agreementId));
+    return program.methods
+      .aprobarAvance(index)
+      .accountsStrict({
+        client: signer.publicKey,
+        agreement: derived.agreement,
+      })
+      .signers([signer])
+      .rpc();
+  }
+
+  async function markNotApplicable(agreementId: number, index: number, signer = client) {
+    const derived = await deriveAccounts(new anchor.BN(agreementId));
+    return program.methods
+      .marcarNoCorresponde(index)
+      .accountsStrict({
+        client: signer.publicKey,
+        agreement: derived.agreement,
+      })
+      .signers([signer])
+      .rpc();
+  }
+
+  async function surfpoolTimeTravel(absoluteTimestamp: number) {
+    const response = await fetch(provider.connection.rpcEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "time-travel-test",
+        method: "surfnet_timeTravel",
+        params: [{ absoluteTimestamp }],
+      }),
+    });
+    const result = (await response.json()) as { error?: { message: string } };
+    if (result.error) throw new Error(result.error.message);
+  }
   async function expectRejected(action: () => Promise<unknown>) {
     let rejected = false;
     try {
@@ -283,4 +339,111 @@ describe("4U&Me", () => {
     );
     expect(correctCustody.amount.toString()).to.equal("0");
   });
-});
+
+  it("entregar_avance requiere al freelancer, un avance Pendiente y un tramo Fondeado", async () => {
+    const id = newAgreementId();
+    const hash = Buffer.alloc(32, 7);
+    await createAgreement(id);
+    const derived = await deriveAccounts(new anchor.BN(id));
+
+    await expectRejected(() => deliverAdvance(id, 0, hash));
+    let agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ pendiente: {} });
+
+    await acceptAgreement(id);
+    await depositTranche(id);
+    await expectRejected(() => deliverAdvance(id, 0, hash, otherWallet));
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ pendiente: {} });
+
+    await deliverAdvance(id, 0, hash);
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ entregado: {} });
+    expect(Array.from(agreement.advances[0].deliveryHash)).to.deep.equal(Array.from(hash));
+    expect(Number(agreement.advances[0].deliveredAt.toString())).to.be.greaterThan(0);
+    expect(agreement.state).to.deep.equal({ fondeado: {} });
+
+    await expectRejected(() => deliverAdvance(id, 0, hash));
+  });
+
+  it("aprobar_avance requiere al cliente, respeta el plazo y asigna el importe una sola vez", async () => {
+    const id = newAgreementId();
+    const hash = Buffer.alloc(32, 8);
+    await createAgreement(id);
+    await acceptAgreement(id);
+    await depositTranche(id);
+
+    await expectRejected(() => approveAdvance(id, 0));
+    await deliverAdvance(id, 0, hash);
+    await expectRejected(() => approveAdvance(id, 0, otherWallet));
+
+    let derived = await deriveAccounts(new anchor.BN(id));
+    let agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.claimableAmount.toString()).to.equal("0");
+
+    await approveAdvance(id, 0);
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ aprobado: {} });
+    expect(agreement.advances[0].withdrawn).to.equal(false);
+    expect(agreement.claimableAmount.toString()).to.equal("25000000");
+
+    await expectRejected(() => approveAdvance(id, 0));
+    derived = await deriveAccounts(new anchor.BN(id));
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.claimableAmount.toString()).to.equal("25000000");
+  });
+
+  it("aprobar_avance rechaza una entrega fuera del plazo de revisión", async () => {
+    const id = newAgreementId();
+    await createAgreement(id, 100_000_000, 2, 60);
+    await acceptAgreement(id);
+    await depositTranche(id);
+    await deliverAdvance(id, 0, Buffer.alloc(32, 9));
+
+    const derived = await deriveAccounts(new anchor.BN(id));
+    const agreement = await program.account.agreement.fetch(derived.agreement);
+    const deliveredAt = Number(agreement.advances[0].deliveredAt.toString());
+    await surfpoolTimeTravel(deliveredAt * 1_000 + 61_000);
+
+    await expectRejected(() => approveAdvance(id, 0));
+    const after = await program.account.agreement.fetch(derived.agreement);
+    expect(after.advances[0].state).to.deep.equal({ entregado: {} });
+    expect(after.claimableAmount.toString()).to.equal("0");
+  });
+
+  it("marcar_no_corresponde detiene el plazo, permite una sola marca y conserva ambas entregas", async () => {
+    const id = newAgreementId();
+    const firstHash = Buffer.alloc(32, 10);
+    const secondHash = Buffer.alloc(32, 11);
+    await createAgreement(id);
+    await acceptAgreement(id);
+    await depositTranche(id);
+
+    await expectRejected(() => markNotApplicable(id, 0));
+    await deliverAdvance(id, 0, firstHash);
+    await expectRejected(() => markNotApplicable(id, 0, otherWallet));
+    await markNotApplicable(id, 0);
+
+    const derived = await deriveAccounts(new anchor.BN(id));
+    let agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ pendiente: {} });
+    expect(agreement.advances[0].notApplicableMarks).to.equal(1);
+    expect(Array.from(agreement.advances[0].deliveryHash)).to.deep.equal(Array.from(firstHash));
+
+    await surfpoolTimeTravel(
+      Number(agreement.advances[0].deliveredAt.toString()) * 1_000 + 61_000,
+    );
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ pendiente: {} });
+
+    await deliverAdvance(id, 0, secondHash);
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ entregado: {} });
+    expect(Array.from(agreement.advances[0].previousDeliveryHash)).to.deep.equal(Array.from(firstHash));
+    expect(Array.from(agreement.advances[0].deliveryHash)).to.deep.equal(Array.from(secondHash));
+
+    await expectRejected(() => markNotApplicable(id, 0));
+    agreement = await program.account.agreement.fetch(derived.agreement);
+    expect(agreement.advances[0].state).to.deep.equal({ entregado: {} });
+    expect(agreement.advances[0].notApplicableMarks).to.equal(1);
+  });});

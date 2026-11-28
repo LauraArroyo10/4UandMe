@@ -6,7 +6,7 @@ use anchor_spl::{
 
 declare_id!("A46C1XwWCWWFskrgU2SF9axafDGeS9nZfszAWfwJ2bRR");
 
-const MAX_ADVANCES: usize = 128;
+const MAX_ADVANCES: usize = 100;
 const USDC_DECIMALS: u8 = 6;
 
 #[program]
@@ -59,6 +59,11 @@ pub mod four_u_me {
                 state: AdvanceStatus::Pendiente,
                 delivery_hash: [0; 32],
                 delivered_at: 0,
+                previous_delivery_hash: [0; 32],
+                previous_delivered_at: 0,
+                delivery_count: 0,
+                not_applicable_marks: 0,
+                withdrawn: false,
             });
         }
 
@@ -70,6 +75,7 @@ pub mod four_u_me {
         agreement.mint = ctx.accounts.mint.key();
         agreement.total_amount = total_amount;
         agreement.funded_amount = 0;
+        agreement.claimable_amount = 0;
         agreement.amount_per_advance = amount_per_advance;
         agreement.advance_count = advance_count;
         agreement.review_window_seconds = review_window_seconds;
@@ -138,6 +144,114 @@ pub mod four_u_me {
             .checked_add(deposit_amount)
             .ok_or(AgreementError::ArithmeticOverflow)?;
         agreement.state = AgreementStatus::Fondeado;
+        Ok(())
+    }
+    pub fn entregar_avance(
+        ctx: Context<EntregarAvance>,
+        advance_index: u8,
+        delivery_hash: [u8; 32],
+    ) -> Result<()> {
+        let agreement = &mut ctx.accounts.agreement;
+        require!(
+            agreement.state == AgreementStatus::Fondeado,
+            AgreementError::InvalidState
+        );
+        let now = Clock::get()?.unix_timestamp;
+        let advance = agreement
+            .advances
+            .get_mut(advance_index as usize)
+            .ok_or(AgreementError::InvalidAdvanceIndex)?;
+        require!(
+            advance.state == AdvanceStatus::Pendiente,
+            AgreementError::InvalidAdvanceState
+        );
+        require!(
+            advance.delivery_count == 0
+                || (advance.delivery_count == 1 && advance.not_applicable_marks == 1),
+            AgreementError::InvalidAdvanceState
+        );
+
+        if advance.delivery_count == 1 {
+            advance.previous_delivery_hash = advance.delivery_hash;
+            advance.previous_delivered_at = advance.delivered_at;
+        }
+        advance.delivery_count = advance
+            .delivery_count
+            .checked_add(1)
+            .ok_or(AgreementError::ArithmeticOverflow)?;
+        advance.delivery_hash = delivery_hash;
+        advance.delivered_at = now;
+        advance.state = AdvanceStatus::Entregado;
+        Ok(())
+    }
+
+    pub fn aprobar_avance(
+        ctx: Context<AprobarAvance>,
+        advance_index: u8,
+    ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (new_claimable_amount, index) = {
+            let agreement = &ctx.accounts.agreement;
+            require!(
+                agreement.state == AgreementStatus::Fondeado,
+                AgreementError::InvalidState
+            );
+            let index = advance_index as usize;
+            let advance = agreement
+                .advances
+                .get(index)
+                .ok_or(AgreementError::InvalidAdvanceIndex)?;
+            require!(
+                advance.state == AdvanceStatus::Entregado,
+                AgreementError::InvalidAdvanceState
+            );
+            require!(!advance.withdrawn, AgreementError::AlreadyWithdrawn);
+
+            let deadline = advance
+                .delivered_at
+                .checked_add(agreement.review_window_seconds)
+                .ok_or(AgreementError::ArithmeticOverflow)?;
+            require!(now <= deadline, AgreementError::ReviewWindowExpired);
+
+            let new_claimable_amount = agreement
+                .claimable_amount
+                .checked_add(agreement.amount_per_advance)
+                .ok_or(AgreementError::ArithmeticOverflow)?;
+            (new_claimable_amount, index)
+        };
+
+        let agreement = &mut ctx.accounts.agreement;
+        agreement.advances[index].state = AdvanceStatus::Aprobado;
+        agreement.claimable_amount = new_claimable_amount;
+        Ok(())
+    }
+
+    pub fn marcar_no_corresponde(
+        ctx: Context<MarcarNoCorresponde>,
+        advance_index: u8,
+    ) -> Result<()> {
+        let agreement = &mut ctx.accounts.agreement;
+        require!(
+            agreement.state == AgreementStatus::Fondeado,
+            AgreementError::InvalidState
+        );
+        let advance = agreement
+            .advances
+            .get_mut(advance_index as usize)
+            .ok_or(AgreementError::InvalidAdvanceIndex)?;
+        require!(
+            advance.state == AdvanceStatus::Entregado,
+            AgreementError::InvalidAdvanceState
+        );
+        require!(
+            advance.not_applicable_marks < 1,
+            AgreementError::NotApplicableAlreadyUsed
+        );
+        advance.not_applicable_marks = advance
+            .not_applicable_marks
+            .checked_add(1)
+            .ok_or(AgreementError::ArithmeticOverflow)?;
+        advance.state = AdvanceStatus::Pendiente;
         Ok(())
     }
 }
@@ -236,6 +350,30 @@ pub struct DepositarTramo<'info> {
     pub token_program: Program<'info, Token>,
 }
 
+#[derive(Accounts)]
+pub struct EntregarAvance<'info> {
+    pub freelancer: Signer<'info>,
+
+    #[account(mut, has_one = freelancer)]
+    pub agreement: Account<'info, Agreement>,
+}
+
+#[derive(Accounts)]
+pub struct AprobarAvance<'info> {
+    pub client: Signer<'info>,
+
+    #[account(mut, has_one = client)]
+    pub agreement: Account<'info, Agreement>,
+}
+
+#[derive(Accounts)]
+pub struct MarcarNoCorresponde<'info> {
+    pub client: Signer<'info>,
+
+    #[account(mut, has_one = client)]
+    pub agreement: Account<'info, Agreement>,
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct Agreement {
@@ -246,6 +384,7 @@ pub struct Agreement {
     pub mint: Pubkey,
     pub total_amount: u64,
     pub funded_amount: u64,
+    pub claimable_amount: u64,
     pub amount_per_advance: u64,
     pub advance_count: u8,
     pub review_window_seconds: i64,
@@ -253,7 +392,7 @@ pub struct Agreement {
     pub created_at: i64,
     pub bump: u8,
     pub vault_authority_bump: u8,
-    #[max_len(128)]
+    #[max_len(100)]
     pub advances: Vec<Advance>,
 }
 
@@ -262,6 +401,11 @@ pub struct Advance {
     pub state: AdvanceStatus,
     pub delivery_hash: [u8; 32],
     pub delivered_at: i64,
+    pub previous_delivery_hash: [u8; 32],
+    pub previous_delivered_at: i64,
+    pub delivery_count: u8,
+    pub not_applicable_marks: u8,
+    pub withdrawn: bool,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace)]
@@ -300,7 +444,7 @@ pub struct AgreementCreated {
 pub enum AgreementError {
     #[msg("Client, freelancer, and mediator must be different wallets")]
     InvalidParticipants,
-    #[msg("Advance count must be even, at least 2, and no greater than 128")]
+    #[msg("Advance count must be even, at least 2, and no greater than 100")]
     InvalidAdvanceCount,
     #[msg("Amount must divide exactly into a funded half and equal advances")]
     InvalidAmount,
@@ -312,4 +456,14 @@ pub enum AgreementError {
     InvalidState,
     #[msg("The agreement tranche was already funded")]
     AlreadyFunded,
+    #[msg("The advance index is out of range")]
+    InvalidAdvanceIndex,
+    #[msg("The advance is not in the state required for this instruction")]
+    InvalidAdvanceState,
+    #[msg("The review period has expired")]
+    ReviewWindowExpired,
+    #[msg("The advance was already withdrawn")]
+    AlreadyWithdrawn,
+    #[msg("The non-applicable mark was already used for this advance")]
+    NotApplicableAlreadyUsed,
 }
