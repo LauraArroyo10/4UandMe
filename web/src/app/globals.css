@@ -70,3 +70,66 @@
 .workspace-primary-link{display:inline-flex;align-items:center;justify-content:center;width:auto;text-decoration:none;margin-top:10px}
 .workspace-back{margin-top:18px}
 @media(max-width:560px){.profile-actions{grid-column:2;align-items:flex-start}.workspace-menu{grid-template-columns:1fr}.workspace-layout{margin:28px auto;padding:0 16px}.workspace-card h1{font-size:23px}.workspace-empty{padding:17px}}
+
+.workspace-copy{color:var(--muted);font-size:13px;line-height:1.65}
+.contract-wizard{max-width:760px}
+.wizard-progress{height:5px;border-radius:9px;background:#edf0f6;margin-top:20px;overflow:hidden}
+.wizard-progress span{display:block;height:100%;border-radius:9px;background:var(--blue);transition:width .2s}
+.wizard-step-name{font-size:12px;color:var(--muted);margin:10px 0 18px}
+.wizard-fields{display:grid;gap:16px}
+.wizard-fields .field{display:grid;gap:7px}
+.wizard-fields input,.wizard-fields textarea,.wizard-fields select{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:5px;padding:11px 12px;font:13px Arial,sans-serif;color:var(--ink);background:#fff}
+.wizard-fields textarea{resize:vertical;line-height:1.5}
+.wizard-fields select{min-height:40px}
+.amount-input{display:flex;align-items:center;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.amount-input input{border:0;border-radius:0;min-width:0}
+.amount-input span{padding:0 12px;color:var(--muted);white-space:nowrap;font-size:12px}
+.wizard-fields .terms-card{margin:0}
+.advance-editor{border:1px solid var(--line);border-radius:6px;padding:15px;display:grid;gap:14px;min-width:0}
+.advance-editor legend{font-size:14px;font-weight:700;padding:0 6px}
+.format-checks{display:flex;flex-wrap:wrap;gap:8px}
+.format-checks label{border:1px solid var(--line);border-radius:4px;padding:7px 9px;font-size:11px;color:var(--muted)}
+.format-checks input{width:auto;accent-color:var(--blue)}
+.wizard-footer{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:9px;margin-top:23px;padding-top:17px;border-top:1px solid #edeff2}
+.wizard-footer .button{width:auto;min-width:120px}
+.contract-preview{padding:18px}
+.contract-preview h2{font-size:21px;margin:10px 0}
+.contract-preview>p{font-size:12px;color:var(--muted);line-height:1.6}
+.preview-advance{padding:13px 0;border-top:1px solid var(--line);font-size:12px;line-height:1.55}
+.preview-advance p{color:var(--muted)}
+.preview-advance span,.legal-pending{color:var(--muted);font-size:11px}
+.invite-panel,.hash-panel,.wallet-confirmation{display:grid;gap:10px;border:1px solid #cdd8ff;background:#f7f9ff;border-radius:6px;padding:15px;margin-top:14px}
+.invite-panel input{font:12px ui-monospace,SFMono-Regular,Consolas,monospace}
+.invite-panel p,.hash-panel p{font-size:11px;color:var(--muted);line-height:1.55;margin:0}
+.invite-panel .button{width:auto;justify-self:start}
+.contract-list{display:grid;gap:12px;margin-top:18px}
+.contract-list-item{border:1px solid var(--line);border-radius:6px;padding:16px;background:#fff}
+.contract-list-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.contract-list-heading h2{font-size:16px;margin:6px 0}
+.contract-list-item>p{font-size:12px;color:var(--muted);line-height:1.55;white-space:pre-wrap}
+.status-pill{flex:none;border-radius:99px;background:#edf1ff;color:var(--blue-dark);padding:6px 9px;font-size:10px;font-weight:700}
+.contract-list-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid #edeff2;margin-top:12px;padding-top:10px;color:var(--muted);font-size:11px}
+.contract-list-foot .text-button{margin:0}
+.dashboard-create{width:auto;text-decoration:none;white-space:nowrap}
+.project-contract{max-width:760px}
+.project-sticky-summary{position:sticky;top:0;z-index:2;background:rgba(255,255,255,.97);padding-bottom:14px;border-bottom:1px solid var(--line);backdrop-filter:blur(10px)}
+.project-sticky-summary h1{font-size:23px;line-height:1.2;overflow-wrap:anywhere}
+.next-action{font-size:13px;font-weight:700;line-height:1.5;margin:15px 0}
+.money-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.money-summary>div{display:grid;gap:5px;border:1px solid var(--line);border-radius:5px;padding:10px}
+.money-summary span{font-size:10px;color:var(--muted)}
+.money-summary strong{font-size:12px}
+.contract-document{border:1px solid var(--line);border-radius:6px;margin:18px 0;overflow:hidden}
+.contract-document summary{cursor:pointer;padding:14px;font-size:13px;font-weight:700;background:#fafbfc}
+.contract-document>div{padding:12px 15px;font-size:12px;line-height:1.6}
+.wallets-panel{display:grid;gap:12px;border:1px solid var(--line);border-radius:6px;padding:15px;margin:16px 0}
+.wallets-panel h2{font-size:15px;margin:0}
+.wallets-panel>div{display:grid;gap:5px}
+.wallets-panel code,.wallet-confirmation code,.hash-panel code{font-size:11px;overflow-wrap:anywhere}
+.wallet-confirmation{margin:12px 0}
+.chain-coming-soon{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--line);border-radius:6px;padding:14px;margin:12px 0;background:#fafbfc}
+.chain-coming-soon>div{display:grid;gap:5px}
+.chain-coming-soon strong{font-size:12px}
+.chain-coming-soon span{font-size:11px;color:var(--muted);line-height:1.5}
+.chain-coming-soon .button{width:auto;flex:none}
+@media(max-width:560px){.wizard-footer{display:grid;grid-template-columns:1fr 1fr}.wizard-footer .button-primary{grid-column:1/-1;grid-row:1}.dashboard-create{font-size:11px;padding:0 10px}.contract-list-heading{flex-direction:column}.project-sticky-summary{margin:-19px -15px 0;padding:19px 15px 14px}.chain-coming-soon{align-items:flex-start;flex-direction:column}.chain-coming-soon .button{width:100%}.contract-list-foot{align-items:flex-start;flex-direction:column}}

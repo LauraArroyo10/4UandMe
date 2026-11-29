@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { isAddress } from '@solana/kit';
 import {
   useConnectedWallet,
@@ -114,6 +115,7 @@ function safeErrorDetail(error: unknown) {
 }
 
 function WalletAuthFlow() {
+  const router = useRouter();
   const appClient = useClient<AppClient>();
   const wallets = useWallets(appClient);
   const connected = useConnectedWallet(appClient);
@@ -134,7 +136,17 @@ function WalletAuthFlow() {
   const [messageDetail, setMessageDetail] = useState('');
   const [formErrorDetail, setFormErrorDetail] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [returnPath, setReturnPath] = useState('');
   const signingOutForWalletChange = useRef(false);
+
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get('returnTo');
+    if (requested === '/contratos' || requested === '/invitacion' || requested === '/contrato/nuevo') setReturnPath(requested ?? '');
+  }, []);
+
+  useEffect(() => {
+    if (profile && returnPath) router.replace(returnPath);
+  }, [profile?.user_id, returnPath, router]);
 
   useEffect(() => {
     if (!supabase) {

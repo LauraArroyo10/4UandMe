@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { WorkspaceRoute } from '@/components/workspace-route';
+import { ContractsDashboard } from '@/components/contracts-dashboard';
 
 export default function ContractsPage() {
   return (
@@ -8,7 +8,7 @@ export default function ContractsPage() {
         <Link className="brand" href="/">4U<span>&</span>Me</Link>
         <div className="topbar-right"><span className="network"><i /> Solana Devnet</span></div>
       </header>
-      <div className="workspace-layout"><WorkspaceRoute section="history" /></div>
+      <div className="workspace-layout"><ContractsDashboard /></div>
     </main>
   );
 }
