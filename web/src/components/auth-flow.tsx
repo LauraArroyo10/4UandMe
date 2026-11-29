@@ -41,6 +41,8 @@ type Profile = {
   data_consent_at: string;
 };
 
+type WalletSignInInput = Parameters<AppClient['wallet']['signIn']>[1];
+
 function walletAddressFromUser(user: User | null): string | null {
   for (const identity of user?.identities ?? []) {
     const data = identity.identity_data as Record<string, unknown> | null;
@@ -236,19 +238,40 @@ function WalletAuthFlow() {
     try {
       const connectedAddress = connected.account.address;
       walletAddressRef.current = connectedAddress;
+      const supportsNativeSignIn = connected.wallet.features.includes('solana:signIn');
       const walletForSupabase = {
         publicKey: { toBase58: () => connectedAddress },
-        signMessage: async (messageBytes: Uint8Array) => {
-          const signature = await appClient.wallet.signMessage(messageBytes);
-          const current = appClient.wallet.getState().connected?.account.address;
-          if (current !== connectedAddress) throw new Error('La cuenta de wallet cambió durante la firma.');
-          return Uint8Array.from(signature);
-        },
+        ...(supportsNativeSignIn
+          ? {
+              signIn: async (...inputs: WalletSignInInput[]) => {
+                const input = inputs[0];
+                if (!input) throw new Error('Supabase no proporcionó los datos para iniciar sesión.');
+                const output = await appClient.wallet.signIn(connected.wallet, {
+                  ...input,
+                  address: connectedAddress,
+                  chainId: DEVNET_CHAIN,
+                });
+                const current = appClient.wallet.getState().connected?.account.address;
+                if (current !== connectedAddress || output.account.address !== connectedAddress) {
+                  throw new Error('La wallet devolvió una cuenta distinta a la seleccionada.');
+                }
+                return output;
+              },
+            }
+          : {
+              signMessage: async (messageBytes: Uint8Array) => {
+                const signature = await appClient.wallet.signMessage(messageBytes);
+                const current = appClient.wallet.getState().connected?.account.address;
+                if (current !== connectedAddress) throw new Error('La cuenta de wallet cambió durante la firma.');
+                return Uint8Array.from(signature);
+              },
+            }),
       };
       const { data, error } = await supabase.auth.signInWithWeb3({
         chain: 'solana',
         wallet: walletForSupabase,
         statement: 'Firmo para iniciar sesion en 4U and Me. Esta firma no es una transaccion y no mueve fondos.',
+        options: { signInWithSolana: { chainId: DEVNET_CHAIN } },
       });
       if (error) throw error;
       if (!data.session) throw new Error('Supabase no devolvió una sesión autenticada.');
