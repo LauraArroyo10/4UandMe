@@ -267,7 +267,7 @@ async function readAgreement(client: AppClient, contract: ContractRow, expectedH
     { freelancer: contract.freelancer_wallet as Address, agreementId: BigInt(contract.contract_number) },
     { programAddress: PROGRAM_ID as Address },
   );
-  const { value } = await client.rpc.getAccountInfo(agreementAddress, { commitment: 'confirmed' }).send();
+  const { value } = await client.rpc.getAccountInfo(agreementAddress, { commitment: 'confirmed', encoding: 'base64' }).send();
   if (!value) return null;
   if (value.owner !== PROGRAM_ID) throw new Error('La cuenta encontrada no pertenece al programa configurado. El contrato no se puede verificar.');
   const account = await fetchAgreement(client.rpc, agreementAddress, { commitment: 'confirmed' });
