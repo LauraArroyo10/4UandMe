@@ -396,16 +396,18 @@ async function readAgreement(client: AppClient, contract: ContractRow, expectedH
   const data = account.data;
   const actualHash = Array.from(data.contractHash, (byte) => byte.toString(16).padStart(2, '0')).join('');
   const expectedAmount = amountToBaseUnits(contract.terms.totalAmount);
-  if (data.freelancer !== contract.freelancer_wallet
-    || data.client !== contract.client_wallet
-    || data.mediator !== contract.mediator_wallet
-    || data.mint !== contract.mint_address
-    || data.agreementId !== BigInt(contract.contract_number)
-    || data.advanceCount !== contract.terms.advanceCount
-    || data.reviewWindowSeconds !== BigInt(contract.terms.reviewWindowSeconds)
-    || expectedAmount === null || data.totalAmount !== expectedAmount
-    || actualHash !== expectedHash) {
-    throw new Error('El contrato guardado no coincide con la cuenta o el hash del programa en Devnet. No aceptes ni publiques otra transacción.');
+  const mismatches: string[] = [];
+  if (data.freelancer !== contract.freelancer_wallet) mismatches.push('wallet freelancer');
+  if (data.client !== contract.client_wallet) mismatches.push('wallet cliente');
+  if (data.mediator !== contract.mediator_wallet) mismatches.push('wallet mediador');
+  if (data.mint !== contract.mint_address) mismatches.push('mint');
+  if (data.agreementId !== BigInt(contract.contract_number)) mismatches.push('número de contrato');
+  if (data.advanceCount !== contract.terms.advanceCount) mismatches.push('número de avances');
+  if (data.reviewWindowSeconds !== BigInt(contract.terms.reviewWindowSeconds)) mismatches.push('plazo de revisión');
+  if (expectedAmount === null || data.totalAmount !== expectedAmount) mismatches.push('monto total');
+  if (actualHash !== expectedHash) mismatches.push('hash del contrato');
+  if (mismatches.length) {
+    throw new Error(`El acuerdo de Devnet ya existe, pero no coincide en: ${mismatches.join(', ')}. No aceptes ni publiques otra transacción; revisa ese contrato o crea uno nuevo.`);
   }
   return { state: Number(data.state), contractHash: actualHash, address: agreementAddress };
 }
