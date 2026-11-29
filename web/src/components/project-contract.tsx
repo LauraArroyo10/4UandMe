@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { contractHashHex, type ContractTerms } from '@/lib/contracts';
 import type { ProfileRole } from '@/lib/onboarding';
 import { supabase } from '@/lib/supabase';
@@ -36,18 +37,21 @@ export function ProjectContract({ id }: { id: string }) {
   const [hash, setHash] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [chainReason, setChainReason] = useState('checking');
+  const [syncState, setSyncState] = useState<'connecting' | 'live' | 'offline'>('connecting');
   const [error, setError] = useState('');
 
   useEffect(() => {
     let active = true;
+    let channel: RealtimeChannel | null = null;
     if (!supabase) { setError('Falta configurar Supabase.'); setLoading(false); return () => { active = false; }; }
-    void supabase.auth.getSession().then(async ({ data, error: authError }) => {
+    const sb = supabase;
+    void sb.auth.getSession().then(async ({ data, error: authError }) => {
       if (!active) return;
       if (authError) { setError('No pudimos recuperar tu sesión.'); setLoading(false); return; }
       if (!data.session) { setLoading(false); return; }
       const [{ data: profileData, error: profileError }, { data: contractData, error: contractError }] = await Promise.all([
-        supabase!.from('profiles').select('user_id, role').eq('user_id', data.session.user.id).maybeSingle(),
-        supabase!.from('contracts').select('id, contract_number, freelancer_user_id, client_user_id, freelancer_wallet, client_wallet, mediator_wallet, mint_address, title, description, terms, status, wallet_confirmed_at').eq('id', id).maybeSingle(),
+        sb.from('profiles').select('user_id, role').eq('user_id', data.session.user.id).maybeSingle(),
+        sb.from('contracts').select('id, contract_number, freelancer_user_id, client_user_id, freelancer_wallet, client_wallet, mediator_wallet, mint_address, title, description, terms, status, wallet_confirmed_at').eq('id', id).maybeSingle(),
       ]);
       if (!active) return;
       if (profileError || !profileData) setError('No pudimos cargar tu perfil.');
@@ -55,8 +59,17 @@ export function ProjectContract({ id }: { id: string }) {
       if (contractError || !contractData) setError('El contrato no existe o tu cuenta no tiene permiso para verlo.');
       else setContract(contractData as ContractRow);
       setLoading(false);
+      channel = sb.channel(`contract-${id}-${data.session.user.id}`)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'contracts', filter: `id=eq.${id}` }, () => {
+          void sb.from('contracts').select('id, contract_number, freelancer_user_id, client_user_id, freelancer_wallet, client_wallet, mediator_wallet, mint_address, title, description, terms, status, wallet_confirmed_at').eq('id', id).maybeSingle()
+            .then(({ data: refreshed }) => { if (active && refreshed) setContract(refreshed as ContractRow); });
+        })
+        .subscribe((status) => {
+          if (!active) return;
+          setSyncState(status === 'SUBSCRIBED' ? 'live' : status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED' ? 'offline' : 'connecting');
+        });
     });
-    return () => { active = false; };
+    return () => { active = false; if (channel) void sb.removeChannel(channel); };
   }, [id]);
 
   useEffect(() => {
@@ -104,7 +117,7 @@ export function ProjectContract({ id }: { id: string }) {
   const advanceAmount = contract.terms?.advanceCount ? deposited / contract.terms.advanceCount : 0;
 
   return <section className="auth-card workspace-card project-contract">
-    <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[contract.status] ?? 'Pendiente'}</span></div><p className="next-action">{isFreelancer ? (contract.status === 'client_claimed' ? 'Te toca confirmar la wallet del cliente.' : 'Revisa el acuerdo y comparte el enlace con el cliente.') : 'Revisa el contrato. Aceptación y depósito se habilitarán cuando la versión correcta esté desplegada.'}</p><div className="money-summary"><div><span>Precio total</span><strong>{total} USDC prueba</strong></div><div><span>Custodia prevista</span><strong>{contract.status === 'funded' ? `${deposited} USDC` : 'Sin depósito confirmado'}</strong></div><div><span>Aprobado / retirado</span><strong>No disponible</strong></div><div><span>Pendiente</span><strong>{contract.status === 'funded' ? `${deposited} USDC` : 'Sin publicar'}</strong></div></div></div>
+    <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[contract.status] ?? 'Pendiente'}</span></div><p className="sync-indicator" role="status">{syncState === 'live' ? '● Conectado: los cambios se comparten en vivo' : syncState === 'connecting' ? 'Conectando con la otra parte…' : 'Sin conexión en vivo; actualiza para ver cambios recientes.'}</p><p className="next-action">{isFreelancer ? (contract.status === 'client_claimed' ? 'Te toca confirmar la wallet del cliente.' : 'Revisa el acuerdo y comparte el enlace con el cliente.') : 'Revisa el contrato. Aceptación y depósito se habilitarán cuando la versión correcta esté desplegada.'}</p><div className="money-summary"><div><span>Precio total</span><strong>{total} USDC prueba</strong></div><div><span>Custodia prevista</span><strong>{contract.status === 'funded' ? `${deposited} USDC` : 'Sin depósito confirmado'}</strong></div><div><span>Aprobado / retirado</span><strong>No disponible</strong></div><div><span>Pendiente</span><strong>{contract.status === 'funded' ? `${deposited} USDC` : 'Sin publicar'}</strong></div></div></div>
 
     {error && <div className="auth-message auth-message-error" role="alert"><p>{error}</p></div>}
     <details className="contract-document" open><summary>Texto del contrato</summary><div><p>{contract.description}</p><div className="terms-row"><span>Depósito previsto</span><strong>{deposited} USDC de prueba · 1 tramo</strong></div><div className="terms-row"><span>Avances</span><strong>{contract.terms.advanceCount} · {advanceAmount} USDC cada uno</strong></div><div className="terms-row"><span>Plazo de revisión</span><strong>{contract.terms.reviewWindowSeconds} segundos</strong></div><div className="terms-row"><span>Entrega total</span><strong>{contract.terms.deliveryDays} días (condición del contrato)</strong></div>{contract.terms.advances?.map((advance, index) => <article className="preview-advance" key={index}><h2>Avance {index + 1}</h2><p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios:</strong> {advance.acceptanceCriteria}</p><p><strong>Cantidad y formato:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días desde el inicio</p></article>)}<p><strong>Cambios incluidos:</strong> {contract.terms.includedChanges}</p><p><strong>Licencias:</strong> {contract.terms.licenseTerms}</p><p><strong>Si el cliente no responde:</strong> {contract.terms.noResponseConsequence}</p><p><strong>Si no se entrega:</strong> {contract.terms.noDeliveryConsequence}</p></div></details>

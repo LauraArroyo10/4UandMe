@@ -64,6 +64,20 @@ alter table public.contracts enable row level security;
 alter table public.contract_invites enable row level security;
 alter table public.contract_config enable row level security;
 
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime'
+         and schemaname = 'public'
+         and tablename = 'contracts'
+     ) then
+    execute 'alter publication supabase_realtime add table public.contracts';
+  end if;
+end;
+$$;
+
 revoke all on public.contract_config from public, anon, authenticated;
 revoke all on public.contracts from public, anon, authenticated;
 grant select on public.contracts to authenticated;
