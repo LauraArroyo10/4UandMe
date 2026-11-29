@@ -115,12 +115,13 @@ export function ProjectContract({ id }: { id: string }) {
     let controller: AbortController | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
+      let requestStage: 'app_status' | 'program_rpc' | 'agreement_read' = 'app_status';
       try {
         const requestController = new AbortController();
         controller = requestController;
         timeout = setTimeout(() => requestController.abort(), 12_000);
         const response = await fetch('/api/devnet-program-status', { cache: 'no-store', signal: requestController.signal });
-        if (!response.ok) throw new Error('status_endpoint_error');
+        if (!response.ok) throw new Error(`status_endpoint_error:${response.status}`);
         const result = await response.json() as { configured?: boolean; expectedHash?: string; rpcHost?: string | null; reason?: string };
         if (!active) return;
         let browserRpcHost: string;
@@ -139,10 +140,12 @@ export function ProjectContract({ id }: { id: string }) {
           timer = setTimeout(() => void refresh(), 10_000);
           return;
         }
+        requestStage = 'program_rpc';
         const programCheck = await verifyDeployedProgram(RPC_URL, PROGRAM_ID ?? '', result.expectedHash, requestController.signal);
         if (!active) return;
         setChainReason(programCheck);
         if (programCheck === 'verified' && contract.client_wallet && PROGRAM_ID && isAddress(PROGRAM_ID)) {
+          requestStage = 'agreement_read';
           const onChain = await readAgreement(client, contract, hash);
           if (!active) return;
           setChainAgreement(onChain);
@@ -152,7 +155,13 @@ export function ProjectContract({ id }: { id: string }) {
         }
       } catch (cause) {
         if (active) {
-          setChainReason(cause instanceof Error && cause.name === 'AbortError' ? 'rpc_timeout' : 'rpc_unavailable');
+          if (cause instanceof Error && cause.name === 'AbortError') setChainReason('rpc_timeout');
+          else if (cause instanceof Error && cause.message.startsWith('status_endpoint_error:')) {
+            setChainReason(`app_status_http_error:${cause.message.slice('status_endpoint_error:'.length)}`);
+          }
+          else if (requestStage === 'app_status') setChainReason('app_status_unavailable');
+          else if (requestStage === 'agreement_read') setChainReason('agreement_read_error');
+          else setChainReason('rpc_unavailable');
           timer = setTimeout(() => void refresh(), 10_000);
         }
       } finally {
@@ -290,6 +299,10 @@ function ChainComingSoon({ label, reason }: { label: string; reason: string }) {
 }
 
 function getProgramStatusMessage(reason: string): string {
+  if (reason.startsWith('app_status_http_error:')) {
+    const status = reason.slice('app_status_http_error:'.length);
+    return `La ruta de estado de esta web respondió HTTP ${status}. Revisa el despliegue de producción en Vercel.`;
+  }
   switch (reason) {
     case 'checking': return 'Consultando el programa y su binario en Devnet…';
     case 'missing_expected_hash': return 'El servidor no recibió DEVNET_PROGRAM_SHA256. En local agrégala a web/.env.local y reinicia Next.js; en Vercel agrégala como variable de entorno y vuelve a desplegar.';
@@ -309,6 +322,10 @@ function getProgramStatusMessage(reason: string): string {
     case 'rpc_http_error': return 'El proveedor RPC respondió con un error HTTP. Comprueba su disponibilidad.';
     case 'rpc_invalid_response': return 'El proveedor RPC devolvió una respuesta con formato inesperado.';
     case 'rpc_json_error': return 'El RPC devolvió un error JSON-RPC. Comprueba que el endpoint sea de Solana Devnet.';
+    case 'rpc_read_error': return 'El RPC respondió, pero el navegador no pudo verificar los datos del programa. Vuelve a comprobar en unos segundos.';
+    case 'app_status_unavailable': return 'No se pudo consultar la ruta de estado de esta web en Vercel. Comprueba que producción tenga el último despliegue de main.';
+    case 'app_status_http_error': return 'La ruta de estado de esta web respondió con un error HTTP. Revisa el despliegue de producción en Vercel.';
+    case 'agreement_read_error': return 'El programa se verificó, pero no se pudo leer el acuerdo en Devnet. Revisa el número del contrato y vuelve a intentarlo.';
     case 'rpc_unavailable': return 'El navegador no pudo consultar el RPC de Devnet. Revisa NEXT_PUBLIC_SOLANA_RPC_URL y vuelve a intentarlo.';
     default: return 'No se pudo verificar el programa de Devnet. Vuelve a comprobarlo.';
   }
@@ -374,7 +391,7 @@ async function verifyDeployedProgram(rpcUrl: string, programAddress: string, exp
     if (cause instanceof Error && cause.message === 'rpc_rate_limited') return 'rpc_rate_limited';
     if (cause instanceof Error && cause.message === 'rpc_encoding_error') return 'rpc_encoding_error';
     if (cause instanceof Error && ['rpc_network_error', 'rpc_auth_error', 'rpc_endpoint_not_found', 'rpc_http_error', 'rpc_invalid_response', 'rpc_json_error'].includes(cause.message)) return cause.message;
-    return 'rpc_unavailable';
+    return 'rpc_read_error';
   }
 }
 
