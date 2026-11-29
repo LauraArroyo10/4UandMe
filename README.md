@@ -42,7 +42,7 @@ La política de inserción valida que la wallet del perfil pertenezca a la sesi�
 
 La migración de contratos asigna el mediador y el mint desde una fila de configuración privada; la aplicación no acepta que el freelancer elija el mediador. El SQL inicial usa las direcciones públicas de la demo. Para cambiarlas, edita `public.contract_config` desde SQL Editor como administradora del proyecto; esa tabla no es accesible desde la API pública. Las invitaciones se generan dentro de Supabase con 256 bits aleatorios, solo se conserva su SHA-256 y el enlace lleva el secreto en el fragmento `#` para que no se envíe al servidor web. Caducan en 24 horas, 3 días o 7 días; un enlace nuevo revoca el anterior.
 
-Las acciones de publicación, aceptación y depósito aparecen deshabilitadas como **Próximamente**. La consulta de Devnet confirmó que el binario desplegado no coincide con `programa/target/deploy/four_u_me.so`, y el cliente generado actual no refleja `contract_hash`. El endpoint `/api/devnet-program-status` compara el binario en cadena con `DEVNET_PROGRAM_SHA256`; deja esa variable vacía hasta que haya una versión verificada y desplegada. Debe configurarse solo con el SHA-256 del artefacto exacto desplegado. Esta variable es de servidor, no lleva prefijo `NEXT_PUBLIC_` y no es una clave de servicio.
+El programa `A46C1XwWCWWFskrgU2SF9axafDGeS9nZfszAWfwJ2bRR` está desplegado y ejecutable en Devnet. La verificación RPC del 28 de noviembre de 2026 confirmó que el binario desplegado coincide con `programa/target/deploy/four_u_me.so` (SHA-256 `2e636312288a480d493d807635a13c8ed4b9417fd6abd2cf91d595880ebe76c8`). El cliente Codama incluye `contract_hash` y `depositar_tramo`. El endpoint `/api/devnet-program-status` compara el binario en cadena con `DEVNET_PROGRAM_SHA256`; configura esta variable con ese hash en el servidor de desarrollo y en Vercel para habilitar la verificación. Es server-only, no lleva prefijo `NEXT_PUBLIC_` y no es una clave de servicio.
 
 Las variables públicas del frontend son:
 
@@ -52,7 +52,7 @@ NEXT_PUBLIC_PROGRAM_ID=
 NEXT_PUBLIC_MINT_ADDRESS=
 NEXT_PUBLIC_SUPABASE_URL=
 NEXT_PUBLIC_SUPABASE_ANON_KEY=
-DEVNET_PROGRAM_SHA256=
+DEVNET_PROGRAM_SHA256=2e636312288a480d493d807635a13c8ed4b9417fd6abd2cf91d595880ebe76c8
 ```
 
 Para regenerar el cliente Codama, primero compila el programa para crear `programa/target/idl/four_u_me.json` y ejecuta:
@@ -69,5 +69,7 @@ Mint público del token de prueba (devnet, 6 decimales):
 `58er3Hab2HdNsNrrAFYhARZuK9yEVYzYx5piUaxK4FZY`
 
 El IDL declara el programa `A46C1XwWCWWFskrgU2SF9axafDGeS9nZfszAWfwJ2bRR`. Habilita operaciones de dinero solo después de verificar que el hash del binario desplegado corresponde al artefacto aprobado y que el cliente Codama contiene la misma versión del IDL.
+
+La migración `202611280003_project_messages.sql` agrega mensajes de contrato en tiempo real y RLS para que solo cliente y freelancer puedan leer o escribir en su espacio. Ejecútala después de las migraciones de perfiles y contratos.
 
 Consulta [programa/README.md](programa/README.md) para versiones de Anchor, Solana CLI y Rust y los comandos de pruebas locales. No guardes wallets ni claves privadas dentro del repositorio.

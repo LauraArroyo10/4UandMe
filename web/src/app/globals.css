@@ -112,6 +112,30 @@
 .contract-list-foot .text-button{margin:0}
 .dashboard-create{width:auto;text-decoration:none;white-space:nowrap}
 .project-contract{max-width:760px}
+.project-flow{display:contents}
+.project-content{min-width:0;max-width:760px;margin:0 auto}
+.project-content .notice>.button-primary{display:none}
+.project-side-panel{display:none}
+.deadline-note{font-size:11px;color:var(--muted);margin:8px 0 0}
+.project-advances,.project-chat{margin:22px 0}
+.project-advances>h2,.project-chat>h2{font-size:17px;margin:0 0 12px}
+.project-advance{border:1px solid var(--line);border-radius:7px;padding:15px;margin:10px 0;background:#fff}
+.advance-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.advance-heading h3{margin:0;font-size:14px}
+.project-advance p{font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.project-advance .button{width:auto}
+.message-list{display:grid;gap:10px;max-height:440px;overflow-y:auto;padding:12px;border:1px solid var(--line);border-radius:7px;background:#fafbfc}
+.muted-copy{font-size:12px;color:var(--muted)}
+.chat-message{justify-self:start;max-width:min(88%,560px);padding:11px 13px;border:1px solid var(--line);border-radius:12px 12px 12px 3px;background:#fff;overflow-wrap:anywhere}
+.chat-message-mine{justify-self:end;border-color:#cdd8ff;background:#f2f5ff;border-radius:12px 12px 3px 12px}
+.chat-message p{margin:0;font-size:13px;line-height:1.55;white-space:pre-wrap}
+.chat-message time{display:block;margin-top:5px;font-size:10px;color:var(--muted)}
+.message-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:9px}
+.message-form textarea{min-width:0;min-height:48px;resize:vertical;padding:11px;border:1px solid var(--line);border-radius:6px;font:13px/1.5 inherit}
+.message-form .button{width:auto;align-self:end}
+.project-contract .contract-document:not([open]){margin-bottom:12px}
+@media(min-width:1100px){.workspace-layout:has(.project-contract){max-width:1440px}.project-contract{max-width:none;display:grid;grid-template-columns:minmax(0,760px) 280px;justify-content:center;align-items:start;gap:28px;padding:24px}.project-flow{display:block;min-width:0}.project-content{margin:0;max-width:760px}.project-sticky-summary{position:static}.project-side-panel{position:sticky;top:22px;display:grid;align-content:start;gap:12px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:18px;box-shadow:0 8px 28px rgba(17,24,39,.05)}.project-side-panel>strong{font-size:16px}.project-side-panel .status-pill{justify-self:start}.side-money{display:grid;gap:9px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0}.side-money span{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}.side-money b{color:var(--ink);text-align:right}.side-deadline{font-size:11px;color:var(--muted)}.project-side-panel .button{width:100%}}
+@media(max-width:1099px){.workspace-layout:has(.project-contract){padding-bottom:120px}.project-side-panel{position:fixed;z-index:8;left:0;right:0;bottom:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:10px max(16px,calc((100vw - 760px)/2));background:rgba(255,255,255,.98);border-top:1px solid var(--line);box-shadow:0 -5px 20px rgba(17,24,39,.08);backdrop-filter:blur(10px)}.project-side-panel>.field-label,.project-side-panel>.status-pill,.side-money,.side-deadline{display:none}.project-side-panel>strong{font-size:12px}.project-side-panel .button{grid-column:2;grid-row:1/3;width:auto;min-width:150px}.project-content .notice>.button-primary{display:none}}
 .project-sticky-summary{position:sticky;top:0;z-index:2;background:rgba(255,255,255,.97);padding-bottom:14px;border-bottom:1px solid var(--line);backdrop-filter:blur(10px)}
 .sync-indicator{font-size:10px;color:var(--blue-dark);margin:7px 0}
 .project-sticky-summary h1{font-size:23px;line-height:1.2;overflow-wrap:anywhere}
@@ -133,4 +157,4 @@
 .chain-coming-soon strong{font-size:12px}
 .chain-coming-soon span{font-size:11px;color:var(--muted);line-height:1.5}
 .chain-coming-soon .button{width:auto;flex:none}
-@media(max-width:560px){.wizard-footer{display:grid;grid-template-columns:1fr 1fr}.wizard-footer .button-primary{grid-column:1/-1;grid-row:1}.dashboard-create{font-size:11px;padding:0 10px}.contract-list-heading{flex-direction:column}.project-sticky-summary{margin:-19px -15px 0;padding:19px 15px 14px}.chain-coming-soon{align-items:flex-start;flex-direction:column}.chain-coming-soon .button{width:100%}.contract-list-foot{align-items:flex-start;flex-direction:column}}
+@media(max-width:560px){.wizard-footer{display:grid;grid-template-columns:1fr 1fr}.wizard-footer .button-primary{grid-column:1/-1;grid-row:1}.dashboard-create{font-size:11px;padding:0 10px}.contract-list-heading{flex-direction:column}.project-sticky-summary{margin:-19px -15px 0;padding:19px 15px 14px}.chain-coming-soon{align-items:flex-start;flex-direction:column}.chain-coming-soon .button{width:100%}.contract-list-foot{align-items:flex-start;flex-direction:column}.project-contract{padding:16px 14px}.message-form{grid-template-columns:1fr}.message-form .button{width:100%}.money-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}

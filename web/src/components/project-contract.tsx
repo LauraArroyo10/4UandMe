@@ -1,13 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
-import { getAddressDecoder, isAddress, type Address } from '@solana/kit';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { AccountRole, getAddressDecoder, getAddressEncoder, getProgramDerivedAddress, isAddress, type Address, type Instruction } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { fetchAgreement } from '@/generated/accounts';
-import { getAceptarAcuerdoInstruction, getCrearAcuerdoInstructionAsync } from '@/generated/instructions';
+import { getAceptarAcuerdoInstruction, getCrearAcuerdoInstructionAsync, getDepositarTramoInstructionAsync } from '@/generated/instructions';
 import { findAgreementPda } from '@/generated/pdas';
 import { amountToBaseUnits, contractHashHex, type ContractTerms } from '@/lib/contracts';
 import type { ProfileRole } from '@/lib/onboarding';
@@ -18,6 +18,10 @@ const PROGRAM_ID = process.env.NEXT_PUBLIC_PROGRAM_ID;
 const MINT_ADDRESS = process.env.NEXT_PUBLIC_MINT_ADDRESS;
 const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL?.trim() || 'https://api.devnet.solana.com';
 const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
+const TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' as Address;
+const ASSOCIATED_TOKEN_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL' as Address;
+const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111' as Address;
+const USDC_DECIMALS = 6;
 
 type ContractRow = {
   id: string;
@@ -35,6 +39,7 @@ type ContractRow = {
   wallet_confirmed_at: string | null;
 };
 type Profile = { user_id: string; role: ProfileRole };
+type ContractMessage = { id: string; author_user_id: string; body: string; created_at: string };
 
 const STATUS: Record<string, string> = {
   draft: 'Borrador', invited: 'Invitación enviada', client_claimed: 'Wallet del cliente vinculada',
@@ -55,10 +60,14 @@ export function ProjectContract({ id }: { id: string }) {
   const [chainReason, setChainReason] = useState('checking');
   const [statusRetry, setStatusRetry] = useState(0);
   const [chainAgreement, setChainAgreement] = useState<Awaited<ReturnType<typeof readAgreement>> | null>(null);
+  const [clientTokenBalance, setClientTokenBalance] = useState<bigint | null>(null);
   const [chainBusy, setChainBusy] = useState(false);
   const [signature, setSignature] = useState('');
   const [syncState, setSyncState] = useState<'connecting' | 'live' | 'offline'>('connecting');
   const [error, setError] = useState('');
+  const [messages, setMessages] = useState<ContractMessage[]>([]);
+  const [messageDraft, setMessageDraft] = useState('');
+  const [messageBusy, setMessageBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -78,11 +87,17 @@ export function ProjectContract({ id }: { id: string }) {
       else setProfile(profileData as Profile);
       if (contractError || !contractData) setError('El contrato no existe o tu cuenta no tiene permiso para verlo.');
       else setContract(contractData as ContractRow);
+      const { data: messageData } = await sb.from('contract_messages').select('id, author_user_id, body, created_at').eq('contract_id', id).order('created_at');
+      if (active && messageData) setMessages(messageData as ContractMessage[]);
       setLoading(false);
       channel = sb.channel(`contract-${id}-${data.session.user.id}`)
         .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'contracts', filter: `id=eq.${id}` }, () => {
           void sb.from('contracts').select('id, contract_number, freelancer_user_id, client_user_id, freelancer_wallet, client_wallet, mediator_wallet, mint_address, title, description, terms, status, wallet_confirmed_at').eq('id', id).maybeSingle()
             .then(({ data: refreshed }) => { if (active && refreshed) setContract(refreshed as ContractRow); });
+        })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'contract_messages', filter: `contract_id=eq.${id}` }, (payload) => {
+          const next = payload.new as ContractMessage;
+          setMessages((current) => current.some((item) => item.id === next.id) ? current : [...current, next].sort((a, b) => a.created_at.localeCompare(b.created_at)));
         })
         .subscribe((status) => {
           if (!active) return;
@@ -149,6 +164,15 @@ export function ProjectContract({ id }: { id: string }) {
           const onChain = await readAgreement(client, contract, hash);
           if (!active) return;
           setChainAgreement(onChain);
+          if (onChain?.state === 1 && isAddress(contract.client_wallet) && isAddress(contract.mint_address)) {
+            try {
+              const clientAta = await findAssociatedTokenAddress(contract.client_wallet as Address, contract.mint_address as Address);
+              const balance = await readTokenAccountAmount(client, clientAta);
+              if (active) setClientTokenBalance(balance);
+            } catch {
+              if (active) setClientTokenBalance(null);
+            }
+          }
           if (!onChain || onChain.state === 0) timer = setTimeout(() => void refresh(), 4000);
         } else if (programCheck !== 'verified') {
           timer = setTimeout(() => void refresh(), 10_000);
@@ -205,7 +229,7 @@ export function ProjectContract({ id }: { id: string }) {
       const result = await client.sendTransaction([instruction]);
       const txSignature = String(result.context.signature);
       setSignature(txSignature);
-      const verified = await waitForAgreement(client, contract, hash, 45_000);
+      const verified = await waitForAgreement(client, contract, hash, 45_000, 0);
       if (!verified || verified.state !== 0) throw new Error(`La transacción ${txSignature} se envió, pero todavía no pudimos confirmar en la cadena que el acuerdo y su hash quedaron registrados. Espera unos segundos y actualiza.`);
       setChainAgreement(verified);
     } catch (cause) {
@@ -230,7 +254,7 @@ export function ProjectContract({ id }: { id: string }) {
       const result = await client.sendTransaction([instruction]);
       const txSignature = String(result.context.signature);
       setSignature(txSignature);
-      const verified = await waitForAgreement(client, contract, hash, 45_000);
+      const verified = await waitForAgreement(client, contract, hash, 45_000, 1);
       if (!verified || verified.state !== 1) throw new Error(`La transacción ${txSignature} se envió, pero aún no pudimos confirmar Aceptado en la cadena. Espera unos segundos y actualiza.`);
       setChainAgreement(verified);
     } catch (cause) {
@@ -250,6 +274,65 @@ export function ProjectContract({ id }: { id: string }) {
     setConfirming(false);
   }
 
+  async function depositTranche() {
+    if (transactionLock.current || !contract || !connected || !chainAgreement) return;
+    transactionLock.current = true;
+    setChainBusy(true); setError(''); setSignature('');
+    try {
+      if (chainReason !== 'verified') throw new Error('No está verificado el binario del programa desplegado en Devnet.');
+      if (!PROGRAM_ID || !isAddress(PROGRAM_ID) || !MINT_ADDRESS || !isAddress(MINT_ADDRESS)) throw new Error('Falta configurar el programa o el token de prueba de Devnet.');
+      if (connected.account.address !== contract.client_wallet || client.payer.address !== contract.client_wallet) throw new Error('Conecta la wallet cliente que aceptó este contrato.');
+      if (chainAgreement.state !== 1) throw new Error('El acuerdo debe estar Aceptado antes de depositar.');
+      if (contract.mint_address !== MINT_ADDRESS) throw new Error('El token de prueba no coincide con el guardado en el contrato.');
+      const totalAmount = amountToBaseUnits(contract.terms.totalAmount);
+      if (totalAmount === null || totalAmount <= 0n || totalAmount % 2n !== 0n) throw new Error('El monto total no se puede dividir en dos partes iguales.');
+      const depositAmount = totalAmount / 2n;
+      const clientAta = await findAssociatedTokenAddress(contract.client_wallet as Address, MINT_ADDRESS as Address);
+      const tokenBalance = await readTokenAccountAmount(client, clientAta);
+      setClientTokenBalance(tokenBalance);
+      if (tokenBalance < depositAmount) {
+        throw new Error(`La wallet cliente tiene ${formatTokenAmount(tokenBalance)} tokens de prueba y necesita ${formatTokenAmount(depositAmount)} para depositar el primer 50%.`);
+      }
+      const [agreementAddress] = await findAgreementPda(
+        { freelancer: contract.freelancer_wallet as Address, agreementId: BigInt(contract.contract_number) },
+        { programAddress: PROGRAM_ID as Address },
+      );
+      const instructions: Instruction[] = [];
+      const { value: tokenAccountInfo } = await client.rpc.getAccountInfo(clientAta, { commitment: 'confirmed', encoding: 'base64' }).send();
+      if (!tokenAccountInfo) instructions.push(createAssociatedTokenAccountInstruction(client.payer.address, clientAta, contract.client_wallet as Address, MINT_ADDRESS as Address));
+      const depositInstruction = await getDepositarTramoInstructionAsync({
+        client: client.payer,
+        agreement: agreementAddress,
+        mint: MINT_ADDRESS as Address,
+      }, { programAddress: PROGRAM_ID as Address });
+      instructions.push(depositInstruction);
+      const result = await client.sendTransaction(instructions);
+      const txSignature = String(result.context.signature);
+      setSignature(txSignature);
+      const verified = await waitForAgreement(client, contract, hash, 45_000, 2);
+      if (!verified || verified.state !== 2 || verified.fundedAmount !== depositAmount) throw new Error(`La transacción ${txSignature} se envió, pero todavía no pudimos confirmar el depósito en Devnet. Espera unos segundos y actualiza.`);
+      setChainAgreement(verified);
+      setClientTokenBalance(tokenBalance - depositAmount);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo depositar el primer 50% en Devnet.');
+    } finally {
+      transactionLock.current = false;
+      setChainBusy(false);
+    }
+  }
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase || !contract || !profile || !messageDraft.trim() || messageBusy) return;
+    setMessageBusy(true);
+    const { data, error: messageError } = await supabase.from('contract_messages')
+      .insert({ contract_id: contract.id, author_user_id: profile.user_id, body: messageDraft.trim() })
+      .select('id, author_user_id, body, created_at').single();
+    if (messageError) setError('No se pudo guardar el comentario. Aplica la migración de mensajes y vuelve a intentarlo.');
+    else if (data) { setMessages((current) => [...current, data as ContractMessage]); setMessageDraft(''); }
+    setMessageBusy(false);
+  }
+
   if (loading) return <div className="auth-card auth-empty">Cargando el contrato…</div>;
   if (!contract) return <section className="auth-card workspace-card"><h1>Contrato no disponible</h1>{error && <div className="auth-message auth-message-error" role="alert"><p>{error}</p></div>}<Link className="button button-secondary workspace-primary-link" href="/contratos">Volver al historial</Link></section>;
 
@@ -262,7 +345,20 @@ export function ProjectContract({ id }: { id: string }) {
     ? (['published', 'accepted', 'funded', 'paused', 'disputed', 'closed'][chainAgreement.state] ?? 'published')
     : contract.status;
 
+  const mainAction = isFreelancer && contract.status === 'client_claimed'
+    ? { label: confirming ? 'Guardando…' : 'Confirmar wallet del cliente', disabled: confirming, run: () => void confirmWallet() }
+    : isFreelancer && contract.status === 'wallet_confirmed' && !chainAgreement
+      ? { label: 'Publicar contrato', disabled: chainBusy || chainReason !== 'verified' || !hash || connected?.account.address !== contract.freelancer_wallet, run: () => void publishOnChain() }
+      : isClient && chainAgreement?.state === 0
+        ? { label: chainReason === 'verified' ? 'Aceptar contrato' : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void acceptOnChain() }
+        : isClient && chainAgreement?.state === 1
+          ? { label: chainReason === 'verified' ? 'Depositar primer 50%' : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void depositTranche() }
+          : null;
+
   return <section className="auth-card workspace-card project-contract">
+    <div className="project-flow">
+    <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span></div><p className="sync-indicator" role="status">{syncState === 'live' ? '● Conectado: los cambios se comparten en vivo' : syncState === 'connecting' ? 'Conectando con la otra parte…' : 'Sin conexión en vivo; actualiza para ver cambios recientes.'}</p><p className="next-action">{isFreelancer ? (contract.status === 'client_claimed' ? 'Te toca confirmar la wallet del cliente.' : chainAgreement?.state === 0 ? 'El contrato está publicado. El cliente puede leerlo y aceptarlo.' : chainAgreement?.state === 1 ? 'El cliente ya aceptó el contrato en Devnet.' : 'Revisa el acuerdo y comparte el enlace con el cliente.') : chainAgreement?.state === 0 ? 'Lee el contrato, confirma que coincide con su hash y acéptalo con tu wallet.' : chainAgreement?.state === 1 ? 'Aceptaste el contrato en Devnet.' : 'Revisa el contrato y la invitación.'}</p><div className="money-summary"><div><span>Depositado</span><strong>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount) : '0 USDC'}</strong></div><div><span>Aprobado</span><strong>{chainAgreement?.claimableAmount ? formatTokenAmount(chainAgreement.claimableAmount) : '0 USDC'}</strong></div><div><span>Retirado</span><strong>{chainAgreement?.withdrawnAmount ? formatTokenAmount(chainAgreement.withdrawnAmount) : '0 USDC'}</strong></div><div><span>Pendiente</span><strong>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount - (chainAgreement.withdrawnAmount ?? 0n) - (chainAgreement.claimableAmount ?? 0n)) : '0 USDC'}</strong></div></div><p className="deadline-note">Total: {total} USDC · plazo de entrega: {contract.terms.deliveryDays ?? '—'} días · revisión: {contract.terms.reviewWindowSeconds ?? '—'} segundos</p></div>
+    <div className="project-content">
     <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span></div><p className="sync-indicator" role="status">{syncState === 'live' ? '● Conectado: los cambios se comparten en vivo' : syncState === 'connecting' ? 'Conectando con la otra parte…' : 'Sin conexión en vivo; actualiza para ver cambios recientes.'}</p><p className="next-action">{isFreelancer ? (contract.status === 'client_claimed' ? 'Te toca confirmar la wallet del cliente.' : chainAgreement?.state === 0 ? 'El contrato está publicado. El cliente puede leerlo y aceptarlo.' : chainAgreement?.state === 1 ? 'El cliente ya aceptó el contrato en Devnet.' : 'Revisa el acuerdo y comparte el enlace con el cliente.') : chainAgreement?.state === 0 ? 'Lee el contrato, confirma que coincide con su hash y acéptalo con tu wallet.' : chainAgreement?.state === 1 ? 'Aceptaste el contrato en Devnet.' : 'Revisa el contrato y la invitación.'}</p><div className="money-summary"><div><span>Precio total</span><strong>{total} USDC prueba</strong></div><div><span>Custodia prevista</span><strong>{visibleStatus === 'funded' ? `${deposited} USDC` : 'Sin depósito confirmado'}</strong></div><div><span>Aprobado / retirado</span><strong>No disponible</strong></div><div><span>Pendiente</span><strong>{visibleStatus === 'funded' ? `${deposited} USDC` : visibleStatus === 'accepted' || visibleStatus === 'published' ? `${total} USDC sin depositar` : 'Sin publicar'}</strong></div></div></div>
 
     {error && <div className="auth-message auth-message-error" role="alert"><p>{error}</p></div>}
@@ -277,11 +373,15 @@ export function ProjectContract({ id }: { id: string }) {
     {isClient && contract.status === 'wallet_confirmed' && !chainAgreement && <div className="notice"><strong>Esperando publicación del freelancer</strong><p>El enlace te dio acceso al contrato. Cuando el freelancer lo publique, verificaremos automáticamente el hash en Devnet y aparecerá aquí el botón para aceptar.</p></div>}
     {isClient && chainAgreement?.state === 0 && <div className="notice"><strong>Contrato publicado · hash verificado</strong><p>Leíste el texto asociado al SHA-256 que quedó registrado en la cuenta del acuerdo. Acepta para cambiar el estado en Devnet; aún no mueve tokens.</p><button className="button button-primary" disabled={chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet} onClick={() => void acceptOnChain()}>{chainBusy ? 'Esperando confirmación de la wallet…' : 'Aceptar contrato'}</button>{!connected && <p>Conecta la wallet del cliente que reclamó la invitación.</p>}{connected && connected.account.address !== contract.client_wallet && <p>Selecciona la cuenta cliente {contract.client_wallet} para aceptar.</p>}</div>}
     {chainAgreement?.state === 1 && <div className="notice success"><strong>Aceptado en Devnet</strong><p>La aceptación quedó confirmada en la cuenta del programa. Ambas partes ven el mismo estado.</p></div>}
-    {isClient && chainAgreement?.state === 1 && <ChainComingSoon label="Depositar el primer 50%" reason={chainReason} />}
+    {isClient && chainAgreement?.state === 1 && chainReason !== 'verified' && <ChainComingSoon label="Depositar el primer 50%" reason={chainReason} />}
     {visibleStatus === 'funded' && <div className="auth-message"><p>La cuenta del acuerdo muestra el tramo fondeado en Devnet.</p></div>}
     {signature && <div className="auth-message" role="status"><p>Transacción enviada. Puedes revisar su confirmación en <a href={`https://explorer.solana.com/tx/${signature}?cluster=devnet`} target="_blank" rel="noreferrer">Solana Explorer</a>.</p></div>}
+    <section className="project-advances"><h2>Avances del proyecto</h2>{contract.terms.advances?.map((advance, index) => <article className="project-advance" key={index}><div className="advance-heading"><h3>Avance {index + 1}</h3><span className="status-pill">Próximamente</span></div><p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios de aceptación:</strong> {advance.acceptanceCriteria}</p><p><strong>Formato y cantidad:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días</p><button className="button button-secondary" disabled>Próximamente</button></article>)}</section>
+    <section className="project-chat"><h2>Actualizaciones y comentarios</h2><div className="message-list" aria-live="polite">{messages.length === 0 ? <p className="muted-copy">Aún no hay mensajes en este espacio.</p> : messages.map((message) => <article className={`chat-message ${message.author_user_id === profile?.user_id ? 'chat-message-mine' : ''}`} key={message.id}><p>{message.body}</p><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></article>)}</div><form className="message-form" onSubmit={(event) => void sendMessage(event)}><label className="sr-only" htmlFor="project-message">Escribe una actualización o comentario</label><textarea id="project-message" value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} maxLength={4000} placeholder="Escribe una actualización o comentario…" /><button className="button button-primary" disabled={messageBusy || !messageDraft.trim()}>{messageBusy ? 'Guardando…' : 'Enviar mensaje'}</button></form></section>
     {!isFreelancer && !isClient && <div className="auth-message auth-message-error" role="alert"><p>Tu perfil no aparece como una de las partes de este contrato.</p></div>}
     <Link className="text-button workspace-back" href="/contratos">Volver a mis contratos</Link>
+    </div><aside className="project-side-panel"><span className="field-label">RESUMEN DEL PROYECTO</span><strong>Contrato #{contract.contract_number}</strong><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span><div className="side-money"><span>Total <b>{total} USDC</b></span><span>Depositado <b>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount) : '0 USDC'}</b></span><span>Aprobado <b>{chainAgreement?.claimableAmount ? formatTokenAmount(chainAgreement.claimableAmount) : '0 USDC'}</b></span><span>Retirado <b>{chainAgreement?.withdrawnAmount ? formatTokenAmount(chainAgreement.withdrawnAmount) : '0 USDC'}</b></span><span>Pendiente <b>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount - (chainAgreement.withdrawnAmount ?? 0n) - (chainAgreement.claimableAmount ?? 0n)) : '0 USDC'}</b></span></div><span className="side-deadline">Plazo: {contract.terms.deliveryDays ?? '—'} días</span>{mainAction ? <button className="button button-primary" disabled={mainAction.disabled} onClick={mainAction.run}>{mainAction.label}</button> : <button className="button button-secondary" disabled>Próximamente</button>}</aside>
+    </div>
   </section>;
 }
 
@@ -331,7 +431,7 @@ function getProgramStatusMessage(reason: string): string {
   }
 }
 
-type ChainAgreementView = { state: number; contractHash: string; address: Address };
+type ChainAgreementView = { state: number; contractHash: string; address: Address; fundedAmount: bigint; claimableAmount: bigint; withdrawnAmount: bigint; advances: Array<{ state: number }> };
 
 type RpcAccountValue = { data: [string, 'base64']; executable: boolean; owner: string } | null;
 type RpcAccountResult = { result?: { value: RpcAccountValue }; error?: { code?: number } };
@@ -426,15 +526,54 @@ async function readAgreement(client: AppClient, contract: ContractRow, expectedH
   if (mismatches.length) {
     throw new Error(`El acuerdo de Devnet ya existe, pero no coincide en: ${mismatches.join(', ')}. No aceptes ni publiques otra transacción; revisa ese contrato o crea uno nuevo.`);
   }
-  return { state: Number(data.state), contractHash: actualHash, address: agreementAddress };
+  return { state: Number(data.state), contractHash: actualHash, address: agreementAddress, fundedAmount: data.fundedAmount, claimableAmount: data.claimableAmount, withdrawnAmount: data.withdrawnAmount, advances: data.advances.map(({ state }) => ({ state: Number(state) })) };
 }
 
-async function waitForAgreement(client: AppClient, contract: ContractRow, hash: string, timeoutMs: number): Promise<ChainAgreementView | null> {
+async function waitForAgreement(client: AppClient, contract: ContractRow, hash: string, timeoutMs: number, desiredState: number): Promise<ChainAgreementView | null> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     const agreement = await readAgreement(client, contract, hash);
-    if (agreement) return agreement;
+    if (agreement?.state === desiredState) return agreement;
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   return null;
+}
+
+async function findAssociatedTokenAddress(owner: Address, mint: Address): Promise<Address> {
+  const [address] = await getProgramDerivedAddress({
+    programAddress: ASSOCIATED_TOKEN_PROGRAM_ID,
+    seeds: [getAddressEncoder().encode(owner), getAddressEncoder().encode(TOKEN_PROGRAM_ID), getAddressEncoder().encode(mint)],
+  });
+  return address;
+}
+
+async function readTokenAccountAmount(client: AppClient, address: Address): Promise<bigint> {
+  const { value } = await client.rpc.getAccountInfo(address, { commitment: 'confirmed', encoding: 'base64' }).send();
+  if (!value) return 0n;
+  const bytes = Uint8Array.from(atob(value.data[0]), (character) => character.charCodeAt(0));
+  if (bytes.length < 72 || value.owner !== TOKEN_PROGRAM_ID) throw new Error('La cuenta de tokens cliente no es válida.');
+  let amount = 0n;
+  for (let index = 7; index >= 0; index -= 1) amount = (amount << 8n) | BigInt(bytes[64 + index]);
+  return amount;
+}
+
+function createAssociatedTokenAccountInstruction(payer: Address, address: Address, owner: Address, mint: Address): Instruction {
+  return {
+    programAddress: ASSOCIATED_TOKEN_PROGRAM_ID,
+    accounts: [
+      { address: payer, role: AccountRole.WRITABLE_SIGNER },
+      { address, role: AccountRole.WRITABLE },
+      { address: owner, role: AccountRole.READONLY },
+      { address: mint, role: AccountRole.READONLY },
+      { address: SYSTEM_PROGRAM_ID, role: AccountRole.READONLY },
+      { address: TOKEN_PROGRAM_ID, role: AccountRole.READONLY },
+    ],
+    data: new Uint8Array(),
+  } as Instruction;
+}
+
+function formatTokenAmount(amount: bigint): string {
+  const whole = amount / 1_000_000n;
+  const fraction = (amount % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return `${whole}${fraction ? `.${fraction}` : ''} USDC`;
 }
