@@ -55,3 +55,18 @@
 .signout-button{align-self:start}
 .text-button{display:block;margin:15px auto 0;border:0;background:none;color:var(--muted);font-size:11px;text-decoration:underline;cursor:pointer}
   @media(max-width:560px){.auth-card{padding:19px 15px}.auth-title-row h2{font-size:24px}.auth-wallet-row{align-items:flex-start;flex-direction:column}.auth-wallet-row .wallet-list{justify-content:flex-start}.wallet-option{padding:9px;gap:8px}.wallet-option .button{padding:0 10px}.wallet-icon{width:30px;height:30px}.profile-summary{grid-template-columns:40px minmax(0,1fr)}.profile-avatar{width:38px;height:38px}.signout-button{grid-column:2;justify-self:start}}
+
+.profile-actions{display:flex;flex-direction:column;align-self:start;gap:8px}
+.workspace-menu{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:16px;padding-top:16px;border-top:1px solid #edeff2}
+.workspace-menu-link{display:flex;flex-direction:column;gap:6px;padding:15px;border:1px solid var(--line);border-radius:5px;color:var(--ink);text-decoration:none;transition:border-color .15s,background .15s}
+.workspace-menu-link:hover{border-color:#bdcafd;background:#f8faff}
+.workspace-menu-link strong{font-size:13px}
+.workspace-menu-link span{color:var(--muted);font-size:11px;line-height:1.5}
+.workspace-layout{max-width:680px;margin:54px auto;padding:0 24px}
+.workspace-card h1{font-size:26px;letter-spacing:-.6px;margin:0}
+.workspace-empty{margin-top:24px;padding:22px;border:1px solid var(--line);border-radius:6px;background:#fcfcfd}
+.workspace-empty h2{font-size:18px;letter-spacing:-.3px;margin:10px 0}
+.workspace-empty>p:not(.field-label){max-width:470px;color:var(--muted);font-size:13px;line-height:1.65}
+.workspace-primary-link{display:inline-flex;align-items:center;justify-content:center;width:auto;text-decoration:none;margin-top:10px}
+.workspace-back{margin-top:18px}
+@media(max-width:560px){.profile-actions{grid-column:2;align-items:flex-start}.workspace-menu{grid-template-columns:1fr}.workspace-layout{margin:28px auto;padding:0 16px}.workspace-card h1{font-size:23px}.workspace-empty{padding:17px}}

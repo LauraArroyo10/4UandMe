@@ -24,14 +24,14 @@ stable
 security definer
 set search_path = ''
 as $$
+  -- Supabase Web3 identities encode the chain and signer in provider_id.
+  -- Custom identity_data claims such as address/chain may be NULL.
   select exists (
     select 1
     from auth.identities as identity
     where identity.user_id = requested_user_id
       and identity.provider = 'web3'
       and identity.provider_id = 'web3:solana:' || requested_wallet_address
-      and identity.identity_data ->> 'address' = requested_wallet_address
-      and identity.identity_data ->> 'chain' = 'solana'
   );
 $$;
 

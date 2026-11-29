@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { isAddress } from '@solana/kit';
 import {
   useConnectedWallet,
@@ -12,6 +13,7 @@ import { useClient } from '@solana/react';
 import type { Session, User } from '@supabase/supabase-js';
 import { client, type AppClient } from '@/app/providers';
 import { buildProfileInsert, validateOnboarding, type ProfileRole } from '@/lib/onboarding';
+import { workspaceLinks } from '@/lib/workspace';
 import { supabase } from '@/lib/supabase';
 
 const DEVNET_CHAIN = 'solana:devnet';
@@ -131,6 +133,7 @@ function WalletAuthFlow() {
   const [formError, setFormError] = useState('');
   const [messageDetail, setMessageDetail] = useState('');
   const [formErrorDetail, setFormErrorDetail] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
   const signingOutForWalletChange = useRef(false);
 
   useEffect(() => {
@@ -415,16 +418,33 @@ function WalletAuthFlow() {
       ) : profileLoading ? (
         <div className="auth-empty">Buscando tu perfil…</div>
       ) : profile ? (
-        <div className="profile-summary">
-          <div className="profile-avatar" aria-hidden="true">{profile.full_name.trim().slice(0, 1).toUpperCase()}</div>
-          <div className="profile-details">
-            <strong>{profile.full_name}</strong>
-            <span>{profile.email}</span>
-            <span className="profile-role">{profile.role === 'cliente' ? 'Cliente' : 'Freelancer'}</span>
-            {address && <code className="full-address">{address}</code>}
+        <>
+          <div className="profile-summary">
+            <div className="profile-avatar" aria-hidden="true">{profile.full_name.trim().slice(0, 1).toUpperCase()}</div>
+            <div className="profile-details">
+              <strong>{profile.full_name}</strong>
+              <span>{profile.email}</span>
+              <span className="profile-role">{profile.role === 'cliente' ? 'Cliente' : 'Freelancer'}</span>
+              {address && <code className="full-address">{address}</code>}
+            </div>
+            <div className="profile-actions">
+              <button className="button button-secondary" aria-expanded={menuOpen} aria-controls="workspace-menu" onClick={() => setMenuOpen((open) => !open)}>
+                {menuOpen ? 'Cerrar opciones' : 'Opciones'}
+              </button>
+              <button className="button button-secondary signout-button" onClick={() => void signOut()}>Cerrar sesión</button>
+            </div>
           </div>
-          <button className="button button-secondary signout-button" onClick={() => void signOut()}>Cerrar sesión</button>
-        </div>
+          {menuOpen && (
+            <nav className="workspace-menu" id="workspace-menu" aria-label="Menú de opciones">
+              {workspaceLinks(profile.role).map((item) => (
+                <Link className="workspace-menu-link" href={item.href} key={item.href}>
+                  <strong>{item.title}</strong>
+                  <span>{item.description}</span>
+                </Link>
+              ))}
+            </nav>
+          )}
+        </>
       ) : (
         <form className="onboarding-form" onSubmit={(event) => void saveProfile(event)}>
           {address ? (
