@@ -54,21 +54,59 @@ function walletAddressFromUser(user: User | null): string | null {
 }
 
 function shortError(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
+  const details = errorRecord(error);
+  const message = details.message;
   const lower = message.toLowerCase();
-  if (lower.includes('web3_provider_disabled')) {
+  if (lower.includes('web3_provider_disabled') || lower.includes('web3 provider is disabled')) {
     return 'Activa Web3 Wallet → Solana en los proveedores de autenticación de tu proyecto Supabase.';
   }
   if (lower.includes('user rejected') || lower.includes('user cancelled') || lower.includes('declined')) {
     return 'Cancelaste la firma en la wallet. No se hizo ninguna transacción.';
   }
-  if (lower.includes('profiles') || lower.includes('schema cache') || lower.includes('relation')) {
+  if (details.code === '42501' || lower.includes('row-level security') || lower.includes('permission denied')) {
+    return 'Supabase bloqueó el acceso al perfil. Revisa que la migración de profiles y sus políticas RLS estén aplicadas.';
+  }
+  if (details.code === '23505' || lower.includes('duplicate key')) {
+    return 'Ya existe un perfil con esa wallet. Cierra sesión y verifica que estés usando la cuenta correcta.';
+  }
+  if (details.code === 'PGRST205' || lower.includes('schema cache') || lower.includes('relation') && lower.includes('does not exist')) {
     return 'Supabase no encuentra la tabla de perfiles. Ejecuta la migración supabase/migrations/202611280001_profiles.sql en el SQL Editor.';
   }
   if (lower.includes('failed to fetch') || lower.includes('network')) {
     return 'No se pudo conectar con Supabase. Comprueba la URL del proyecto y tu conexión.';
   }
+  if (lower.includes('invalid api key') || lower.includes('apikey') || lower.includes('invalid jwt')) {
+    return 'Supabase rechazó la clave pública. Revisa NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY en Vercel.';
+  }
+  if (lower.includes('invalid url') || lower.includes('malformed url')) {
+    return 'La URL de Supabase no tiene un formato válido. Debe empezar con https:// y terminar en .supabase.co.';
+  }
   return 'No se pudo completar este paso. Revisa la configuración de Supabase y vuelve a intentarlo.';
+}
+
+function errorRecord(error: unknown) {
+  if (typeof error === 'object' && error !== null) {
+    const value = error as Record<string, unknown>;
+    return {
+      name: typeof value.name === 'string' ? value.name : 'Error',
+      code: typeof value.code === 'string' ? value.code : '',
+      status: typeof value.status === 'number' || typeof value.status === 'string' ? String(value.status) : '',
+      message: typeof value.message === 'string' ? value.message : String(error),
+    };
+  }
+  return { name: 'Error', code: '', status: '', message: String(error) };
+}
+
+function safeErrorDetail(error: unknown) {
+  const value = errorRecord(error);
+  const message = value.message
+    .replace(/https?:\/\/\S+/gi, '[URL ocultada]')
+    .replace(/Bearer\s+\S+/gi, 'Bearer [oculto]')
+    .replace(/\beyJ[A-Za-z0-9._-]{20,}\b/g, '[token ocultado]')
+    .slice(0, 400);
+  return [value.name, value.code && `código ${value.code}`, value.status && `estado ${value.status}`, message]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function WalletAuthFlow() {
@@ -89,6 +127,8 @@ function WalletAuthFlow() {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [formError, setFormError] = useState('');
+  const [messageDetail, setMessageDetail] = useState('');
+  const [formErrorDetail, setFormErrorDetail] = useState('');
   const signingOutForWalletChange = useRef(false);
 
   useEffect(() => {
@@ -133,6 +173,7 @@ function WalletAuthFlow() {
         if (!active) return;
         if (error) {
           setFormError(shortError(error));
+          setFormErrorDetail(safeErrorDetail(error));
         } else if (data) {
           const savedProfile = data as Profile;
           setProfile(savedProfile);
@@ -171,6 +212,8 @@ function WalletAuthFlow() {
   async function signInWithWallet() {
     setMessage('');
     setFormError('');
+    setMessageDetail('');
+    setFormErrorDetail('');
     if (!supabase) {
       setMessage('Configura NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY en web/.env.local.');
       return;
@@ -213,6 +256,7 @@ function WalletAuthFlow() {
       setMessage('Wallet verificada. Completa tu perfil para continuar.');
     } catch (error) {
       setMessage(shortError(error));
+      setMessageDetail(safeErrorDetail(error));
     } finally {
       setPending(false);
     }
@@ -222,6 +266,8 @@ function WalletAuthFlow() {
     event.preventDefault();
     setMessage('');
     setFormError('');
+    setMessageDetail('');
+    setFormErrorDetail('');
     if (!supabase || !session) {
       setFormError('Inicia sesión con tu wallet antes de guardar el perfil.');
       return;
@@ -256,6 +302,7 @@ function WalletAuthFlow() {
       setMessage('Perfil guardado. Tu nombre y correo permanecen fuera de la cadena.');
     } catch (error) {
       setFormError(shortError(error));
+      setFormErrorDetail(safeErrorDetail(error));
     } finally {
       setPending(false);
     }
@@ -407,8 +454,8 @@ function WalletAuthFlow() {
         </form>
       )}
 
-      {message && <div className="auth-message" role="status" aria-live="polite"><p>{message}</p></div>}
-      {formError && <div className="auth-message auth-message-error" role="alert" aria-live="assertive"><p>{formError}</p></div>}
+      {message && <div className="auth-message" role="status" aria-live="polite"><p>{message}</p>{messageDetail && <details className="auth-error-detail"><summary>Detalle para soporte</summary><code>{messageDetail}</code></details>}</div>}
+      {formError && <div className="auth-message auth-message-error" role="alert" aria-live="assertive"><p>{formError}</p>{formErrorDetail && <details className="auth-error-detail"><summary>Detalle para soporte</summary><code>{formErrorDetail}</code></details>}</div>}
       {session && !profile && !profileLoading && <button className="text-button" onClick={() => void signOut()}>Cerrar sesión</button>}
     </div>
   );
