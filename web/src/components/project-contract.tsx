@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { isAddress, type Address } from '@solana/kit';
+import { getAddressDecoder, isAddress, type Address } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
@@ -16,6 +16,8 @@ import type { AppClient } from '@/app/providers';
 
 const PROGRAM_ID = process.env.NEXT_PUBLIC_PROGRAM_ID;
 const MINT_ADDRESS = process.env.NEXT_PUBLIC_MINT_ADDRESS;
+const RPC_URL = process.env.NEXT_PUBLIC_SOLANA_RPC_URL?.trim() || 'https://api.devnet.solana.com';
+const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 
 type ContractRow = {
   id: string;
@@ -119,15 +121,22 @@ export function ProjectContract({ id }: { id: string }) {
         timeout = setTimeout(() => requestController.abort(), 12_000);
         const response = await fetch('/api/devnet-program-status', { cache: 'no-store', signal: requestController.signal });
         if (!response.ok) throw new Error('status_endpoint_error');
-        const result = await response.json() as { ready?: boolean; reason?: string };
+        const result = await response.json() as { configured?: boolean; expectedHash?: string; reason?: string };
         if (!active) return;
-        setChainReason(result.ready ? 'verified' : result.reason ?? 'rpc_unavailable');
-        if (result.ready && contract.client_wallet && PROGRAM_ID && isAddress(PROGRAM_ID)) {
+        if (!result.configured || !result.expectedHash) {
+          setChainReason(result.reason ?? 'missing_expected_hash');
+          timer = setTimeout(() => void refresh(), 10_000);
+          return;
+        }
+        const programCheck = await verifyDeployedProgram(RPC_URL, PROGRAM_ID ?? '', result.expectedHash, requestController.signal);
+        if (!active) return;
+        setChainReason(programCheck);
+        if (programCheck === 'verified' && contract.client_wallet && PROGRAM_ID && isAddress(PROGRAM_ID)) {
           const onChain = await readAgreement(client, contract, hash);
           if (!active) return;
           setChainAgreement(onChain);
           if (!onChain || onChain.state === 0) timer = setTimeout(() => void refresh(), 4000);
-        } else if (!result.ready) {
+        } else if (programCheck !== 'verified') {
           timer = setTimeout(() => void refresh(), 10_000);
         }
       } catch (cause) {
@@ -279,12 +288,61 @@ function getProgramStatusMessage(reason: string): string {
     case 'program_data_missing': return 'No se pudo encontrar la cuenta ProgramData del programa. Intenta comprobar de nuevo.';
     case 'invalid_program_data': return 'La cuenta ProgramData no tiene el formato esperado. Revisa que NEXT_PUBLIC_PROGRAM_ID sea el programa Anchor desplegado.';
     case 'rpc_timeout': return 'La consulta a Devnet tardó más de 12 segundos. Comprueba tu conexión y vuelve a intentarlo.';
-    case 'rpc_unavailable': return 'No se pudo consultar el RPC de Devnet. Revisa NEXT_PUBLIC_SOLANA_RPC_URL y vuelve a intentarlo.';
+    case 'rpc_rate_limited': return 'El RPC público de Devnet está limitando consultas. Espera un momento o configura otro RPC de Devnet.';
+    case 'rpc_encoding_error': return 'El RPC rechazó el formato de lectura Base64. Comprueba que la web esté actualizada y vuelve a intentar.';
+    case 'rpc_unavailable': return 'El navegador no pudo consultar el RPC de Devnet. Revisa NEXT_PUBLIC_SOLANA_RPC_URL y vuelve a intentarlo.';
     default: return 'No se pudo verificar el programa de Devnet. Vuelve a comprobarlo.';
   }
 }
 
 type ChainAgreementView = { state: number; contractHash: string; address: Address };
+
+type RpcAccountValue = { data: [string, 'base64']; executable: boolean; owner: string } | null;
+type RpcAccountResult = { result?: { value: RpcAccountValue }; error?: { code?: number } };
+
+async function verifyDeployedProgram(rpcUrl: string, programAddress: string, expectedHash: string, signal: AbortSignal): Promise<string> {
+  if (!isAddress(programAddress)) return 'program_not_deployed';
+  if (!/^[0-9a-f]{64}$/i.test(expectedHash)) return 'missing_expected_hash';
+  try {
+    const readAccount = async (address: string) => {
+      const response = await fetch(rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        signal,
+        body: JSON.stringify({ jsonrpc: '2.0', id: '4ume-binary-check', method: 'getAccountInfo', params: [address, { commitment: 'finalized', encoding: 'base64' }] }),
+      });
+      if (!response.ok) throw new Error(response.status === 429 ? 'rpc_rate_limited' : 'rpc_unavailable');
+      const result = await response.json() as RpcAccountResult;
+      if (result.error) throw new Error(result.error.code === -32600 ? 'rpc_encoding_error' : 'rpc_unavailable');
+      return result.result?.value ?? null;
+    };
+    const program = await readAccount(programAddress);
+    if (!program?.executable || program.owner !== UPGRADEABLE_LOADER) return 'program_not_deployed';
+    const programBytes = Uint8Array.from(atob(program.data[0]), (character) => character.charCodeAt(0));
+    if (readU32(programBytes, 0) !== 2 || programBytes.length < 36) return 'unsupported_loader';
+    const programDataAddress = getAddressDecoder().decode(programBytes.subarray(4, 36));
+    const programData = await readAccount(programDataAddress);
+    if (!programData || programData.owner !== UPGRADEABLE_LOADER) return 'program_data_missing';
+    const data = Uint8Array.from(atob(programData.data[0]), (character) => character.charCodeAt(0));
+    if (readU32(data, 0) !== 3 || data.length < 13) return 'invalid_program_data';
+    const executableOffset = data[12] === 1 ? 45 : data[12] === 0 ? 13 : -1;
+    if (executableOffset < 0 || data.length <= executableOffset) return 'invalid_program_data';
+    const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', data.subarray(executableOffset)));
+    const actualHash = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return actualHash === expectedHash.toLowerCase() ? 'verified' : 'binary_mismatch';
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === 'AbortError') return 'rpc_timeout';
+    if (cause instanceof Error && cause.message === 'rpc_rate_limited') return 'rpc_rate_limited';
+    if (cause instanceof Error && cause.message === 'rpc_encoding_error') return 'rpc_encoding_error';
+    return 'rpc_unavailable';
+  }
+}
+
+function readU32(bytes: Uint8Array, offset: number): number {
+  if (bytes.length < offset + 4) return -1;
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset, true);
+}
 
 async function readAgreement(client: AppClient, contract: ContractRow, expectedHash: string): Promise<ChainAgreementView | null> {
   if (!PROGRAM_ID || !isAddress(PROGRAM_ID) || !contract.client_wallet || !contract.contract_number || !/^[0-9a-f]{64}$/.test(expectedHash)) return null;
