@@ -121,8 +121,19 @@ export function ProjectContract({ id }: { id: string }) {
         timeout = setTimeout(() => requestController.abort(), 12_000);
         const response = await fetch('/api/devnet-program-status', { cache: 'no-store', signal: requestController.signal });
         if (!response.ok) throw new Error('status_endpoint_error');
-        const result = await response.json() as { configured?: boolean; expectedHash?: string; reason?: string };
+        const result = await response.json() as { configured?: boolean; expectedHash?: string; rpcHost?: string | null; reason?: string };
         if (!active) return;
+        let browserRpcHost: string;
+        try {
+          browserRpcHost = new URL(RPC_URL).host;
+        } catch {
+          setChainReason('rpc_url_invalid');
+          return;
+        }
+        if (result.rpcHost && result.rpcHost !== browserRpcHost) {
+          setChainReason('rpc_url_mismatch');
+          return;
+        }
         if (!result.configured || !result.expectedHash) {
           setChainReason(result.reason ?? 'missing_expected_hash');
           timer = setTimeout(() => void refresh(), 10_000);
@@ -290,6 +301,14 @@ function getProgramStatusMessage(reason: string): string {
     case 'rpc_timeout': return 'La consulta a Devnet tardó más de 12 segundos. Comprueba tu conexión y vuelve a intentarlo.';
     case 'rpc_rate_limited': return 'El RPC público de Devnet está limitando consultas. Espera un momento o configura otro RPC de Devnet.';
     case 'rpc_encoding_error': return 'El RPC rechazó el formato de lectura Base64. Comprueba que la web esté actualizada y vuelve a intentar.';
+    case 'rpc_url_invalid': return 'NEXT_PUBLIC_SOLANA_RPC_URL no es una URL HTTPS válida.';
+    case 'rpc_url_mismatch': return 'La URL RPC compilada en la web no coincide con la URL configurada en el servidor. Actualiza ambas y vuelve a desplegar.';
+    case 'rpc_network_error': return 'El navegador no pudo conectar con el RPC. Revisa el endpoint y el acceso de red.';
+    case 'rpc_auth_error': return 'El proveedor RPC rechazó la solicitud (401/403). Revisa la URL y sus permisos.';
+    case 'rpc_endpoint_not_found': return 'El proveedor RPC respondió 404. Revisa la URL del endpoint.';
+    case 'rpc_http_error': return 'El proveedor RPC respondió con un error HTTP. Comprueba su disponibilidad.';
+    case 'rpc_invalid_response': return 'El proveedor RPC devolvió una respuesta con formato inesperado.';
+    case 'rpc_json_error': return 'El RPC devolvió un error JSON-RPC. Comprueba que el endpoint sea de Solana Devnet.';
     case 'rpc_unavailable': return 'El navegador no pudo consultar el RPC de Devnet. Revisa NEXT_PUBLIC_SOLANA_RPC_URL y vuelve a intentarlo.';
     default: return 'No se pudo verificar el programa de Devnet. Vuelve a comprobarlo.';
   }
@@ -304,18 +323,37 @@ async function verifyDeployedProgram(rpcUrl: string, programAddress: string, exp
   if (!isAddress(programAddress)) return 'program_not_deployed';
   if (!/^[0-9a-f]{64}$/i.test(expectedHash)) return 'missing_expected_hash';
   try {
+    const parsedUrl = new URL(rpcUrl);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== 'localhost') return 'rpc_url_invalid';
+  } catch {
+    return 'rpc_url_invalid';
+  }
+  try {
     const readAccount = async (address: string) => {
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        cache: 'no-store',
-        signal,
-        body: JSON.stringify({ jsonrpc: '2.0', id: '4ume-binary-check', method: 'getAccountInfo', params: [address, { commitment: 'finalized', encoding: 'base64' }] }),
-      });
-      if (!response.ok) throw new Error(response.status === 429 ? 'rpc_rate_limited' : 'rpc_unavailable');
-      const result = await response.json() as RpcAccountResult;
-      if (result.error) throw new Error(result.error.code === -32600 ? 'rpc_encoding_error' : 'rpc_unavailable');
-      return result.result?.value ?? null;
+      let response: Response;
+      try {
+        response = await fetch(rpcUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          cache: 'no-store',
+          signal,
+          body: JSON.stringify({ jsonrpc: '2.0', id: '4ume-binary-check', method: 'getAccountInfo', params: [address, { commitment: 'finalized', encoding: 'base64' }] }),
+        });
+      } catch (cause) {
+        if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+        throw new Error('rpc_network_error');
+      }
+      if (!response.ok) throw new Error(response.status === 429 ? 'rpc_rate_limited' : response.status === 401 || response.status === 403 ? 'rpc_auth_error' : response.status === 404 ? 'rpc_endpoint_not_found' : 'rpc_http_error');
+      let result: RpcAccountResult;
+      try {
+        result = await response.json() as RpcAccountResult;
+      } catch {
+        throw new Error('rpc_invalid_response');
+      }
+      if (result.error) throw new Error(result.error.code === -32600 ? 'rpc_encoding_error' : 'rpc_json_error');
+      const value = result.result?.value ?? null;
+      if (value && (!Array.isArray(value.data) || value.data[1] !== 'base64')) throw new Error('rpc_invalid_response');
+      return value;
     };
     const program = await readAccount(programAddress);
     if (!program?.executable || program.owner !== UPGRADEABLE_LOADER) return 'program_not_deployed';
@@ -335,6 +373,7 @@ async function verifyDeployedProgram(rpcUrl: string, programAddress: string, exp
     if (cause instanceof Error && cause.name === 'AbortError') return 'rpc_timeout';
     if (cause instanceof Error && cause.message === 'rpc_rate_limited') return 'rpc_rate_limited';
     if (cause instanceof Error && cause.message === 'rpc_encoding_error') return 'rpc_encoding_error';
+    if (cause instanceof Error && ['rpc_network_error', 'rpc_auth_error', 'rpc_endpoint_not_found', 'rpc_http_error', 'rpc_invalid_response', 'rpc_json_error'].includes(cause.message)) return cause.message;
     return 'rpc_unavailable';
   }
 }
