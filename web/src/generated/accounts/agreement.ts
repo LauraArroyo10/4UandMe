@@ -83,6 +83,14 @@ export type Agreement = {
   bump: number;
   vaultAuthorityBump: number;
   advances: Array<Advance>;
+  contractHash: ReadonlyUint8Array;
+  withdrawnAmount: bigint;
+  disputedAmount: bigint;
+  disputeClientAmount: bigint;
+  disputeFreelancerAmount: bigint;
+  disputeOpenedAt: bigint;
+  disputeDeadline: bigint;
+  disputeResolvedAt: bigint;
 };
 
 export type AgreementArgs = {
@@ -102,6 +110,14 @@ export type AgreementArgs = {
   bump: number;
   vaultAuthorityBump: number;
   advances: Array<AdvanceArgs>;
+  contractHash: ReadonlyUint8Array;
+  withdrawnAmount: number | bigint;
+  disputedAmount: number | bigint;
+  disputeClientAmount: number | bigint;
+  disputeFreelancerAmount: number | bigint;
+  disputeOpenedAt: number | bigint;
+  disputeDeadline: number | bigint;
+  disputeResolvedAt: number | bigint;
 };
 
 /** Gets the encoder for {@link AgreementArgs} account data. */
@@ -125,6 +141,14 @@ export function getAgreementEncoder(): Encoder<AgreementArgs> {
       ["bump", getU8Encoder()],
       ["vaultAuthorityBump", getU8Encoder()],
       ["advances", getArrayEncoder(getAdvanceEncoder())],
+      ["contractHash", fixEncoderSize(getBytesEncoder(), 32)],
+      ["withdrawnAmount", getU64Encoder()],
+      ["disputedAmount", getU64Encoder()],
+      ["disputeClientAmount", getU64Encoder()],
+      ["disputeFreelancerAmount", getU64Encoder()],
+      ["disputeOpenedAt", getI64Encoder()],
+      ["disputeDeadline", getI64Encoder()],
+      ["disputeResolvedAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: AGREEMENT_DISCRIMINATOR }),
   );
@@ -150,6 +174,14 @@ export function getAgreementDecoder(): Decoder<Agreement> {
     ["bump", getU8Decoder()],
     ["vaultAuthorityBump", getU8Decoder()],
     ["advances", getArrayDecoder(getAdvanceDecoder())],
+    ["contractHash", fixDecoderSize(getBytesDecoder(), 32)],
+    ["withdrawnAmount", getU64Decoder()],
+    ["disputedAmount", getU64Decoder()],
+    ["disputeClientAmount", getU64Decoder()],
+    ["disputeFreelancerAmount", getU64Decoder()],
+    ["disputeOpenedAt", getI64Decoder()],
+    ["disputeDeadline", getI64Decoder()],
+    ["disputeResolvedAt", getI64Decoder()],
   ]);
 }
 

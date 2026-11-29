@@ -119,6 +119,7 @@ export type CrearAcuerdoInstructionData = {
   totalAmount: bigint;
   advanceCount: number;
   reviewWindowSeconds: bigint;
+  contractHash: ReadonlyUint8Array;
 };
 
 export type CrearAcuerdoInstructionDataArgs = {
@@ -128,6 +129,7 @@ export type CrearAcuerdoInstructionDataArgs = {
   totalAmount: number | bigint;
   advanceCount: number;
   reviewWindowSeconds: number | bigint;
+  contractHash: ReadonlyUint8Array;
 };
 
 export function getCrearAcuerdoInstructionDataEncoder(): FixedSizeEncoder<CrearAcuerdoInstructionDataArgs> {
@@ -140,6 +142,7 @@ export function getCrearAcuerdoInstructionDataEncoder(): FixedSizeEncoder<CrearA
       ["totalAmount", getU64Encoder()],
       ["advanceCount", getU8Encoder()],
       ["reviewWindowSeconds", getI64Encoder()],
+      ["contractHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: CREAR_ACUERDO_DISCRIMINATOR }),
   );
@@ -154,6 +157,7 @@ export function getCrearAcuerdoInstructionDataDecoder(): FixedSizeDecoder<CrearA
     ["totalAmount", getU64Decoder()],
     ["advanceCount", getU8Decoder()],
     ["reviewWindowSeconds", getI64Decoder()],
+    ["contractHash", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 
@@ -195,6 +199,7 @@ export type CrearAcuerdoAsyncInput<
   totalAmount: CrearAcuerdoInstructionDataArgs["totalAmount"];
   advanceCount: CrearAcuerdoInstructionDataArgs["advanceCount"];
   reviewWindowSeconds: CrearAcuerdoInstructionDataArgs["reviewWindowSeconds"];
+  contractHash: CrearAcuerdoInstructionDataArgs["contractHash"];
 };
 
 export async function getCrearAcuerdoInstructionAsync<
@@ -459,6 +464,7 @@ export type CrearAcuerdoInput<
   totalAmount: CrearAcuerdoInstructionDataArgs["totalAmount"];
   advanceCount: CrearAcuerdoInstructionDataArgs["advanceCount"];
   reviewWindowSeconds: CrearAcuerdoInstructionDataArgs["reviewWindowSeconds"];
+  contractHash: CrearAcuerdoInstructionDataArgs["contractHash"];
 };
 
 export function getCrearAcuerdoInstruction<
