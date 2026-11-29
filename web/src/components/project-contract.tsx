@@ -7,7 +7,7 @@ import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { fetchAgreement } from '@/generated/accounts';
-import { getAceptarAcuerdoInstruction, getCrearAcuerdoInstructionAsync, getDepositarTramoInstructionAsync } from '@/generated/instructions';
+import { getAceptarAcuerdoInstruction, getAprobarAvanceInstruction, getCrearAcuerdoInstructionAsync, getDepositarTramoInstructionAsync, getEntregarAvanceInstruction, getMarcarNoCorrespondeInstruction } from '@/generated/instructions';
 import { findAgreementPda } from '@/generated/pdas';
 import { amountToBaseUnits, contractHashHex, type ContractTerms } from '@/lib/contracts';
 import type { ProfileRole } from '@/lib/onboarding';
@@ -68,6 +68,8 @@ export function ProjectContract({ id }: { id: string }) {
   const [messages, setMessages] = useState<ContractMessage[]>([]);
   const [messageDraft, setMessageDraft] = useState('');
   const [messageBusy, setMessageBusy] = useState(false);
+  const [deliveryHashDrafts, setDeliveryHashDrafts] = useState<Record<number, string>>({});
+  const [notApplicableReasonDrafts, setNotApplicableReasonDrafts] = useState<Record<number, string>>({});
 
   useEffect(() => {
     let active = true;
@@ -321,6 +323,76 @@ export function ProjectContract({ id }: { id: string }) {
     }
   }
 
+  async function advanceAction(index: number, action: 'deliver' | 'approve' | 'not_applicable') {
+    if (transactionLock.current || !contract || !connected || !chainAgreement) return;
+    transactionLock.current = true;
+    setChainBusy(true); setError(''); setSignature('');
+    try {
+      if (chainReason !== 'verified') throw new Error('El programa de Devnet todavía no está verificado.');
+      if (!PROGRAM_ID || !isAddress(PROGRAM_ID)) throw new Error('Falta configurar el programa de Devnet.');
+      const expectedWallet = action === 'deliver' ? contract.freelancer_wallet : contract.client_wallet;
+      if (!expectedWallet || connected.account.address !== expectedWallet || client.payer.address !== expectedWallet) {
+        throw new Error(action === 'deliver' ? 'Conecta la wallet del freelancer de este contrato.' : 'Conecta la wallet del cliente de este contrato.');
+      }
+      const fresh = await readAgreement(client, contract, hash);
+      if (!fresh || fresh.state !== 2) throw new Error('El acuerdo no está Fondeado en Devnet. Actualiza antes de continuar.');
+      const advance = fresh.advances[index];
+      if (!advance) throw new Error('El avance no existe en la cuenta del acuerdo.');
+      const [agreementAddress] = await findAgreementPda(
+        { freelancer: contract.freelancer_wallet as Address, agreementId: BigInt(contract.contract_number) },
+        { programAddress: PROGRAM_ID as Address },
+      );
+      let instruction: Instruction;
+      if (action === 'deliver') {
+        const inputHash = deliveryHashDrafts[index]?.trim().toLowerCase() ?? '';
+        if (!/^[0-9a-f]{64}$/.test(inputHash) || /^0+$/.test(inputHash)) throw new Error('Ingresa un SHA-256 de 64 caracteres hexadecimales, distinto de cero. En Fase 2 se calculará al subir el archivo.');
+        if (advance.state !== 0 || (advance.deliveryCount !== 0 && !(advance.deliveryCount === 1 && advance.notApplicableMarks === 1))) throw new Error('Este avance no está Pendiente o ya no admite otra entrega.');
+        instruction = getEntregarAvanceInstruction({
+          freelancer: client.payer,
+          agreement: agreementAddress,
+          advanceIndex: index,
+          deliveryHash: Uint8Array.from(inputHash.match(/.{2}/g)!, (byte) => Number.parseInt(byte, 16)),
+        }, { programAddress: PROGRAM_ID as Address });
+      } else {
+        if (advance.state !== 1) throw new Error('El avance debe estar Entregado en Devnet.');
+        if (action === 'approve') {
+          instruction = getAprobarAvanceInstruction({ client: client.payer, agreement: agreementAddress, advanceIndex: index }, { programAddress: PROGRAM_ID as Address });
+        } else {
+          const reason = notApplicableReasonDrafts[index]?.trim() ?? '';
+          if (reason.length < 8) throw new Error('Describe qué criterio del contrato no cumple el avance.');
+          if (advance.notApplicableMarks > 0) throw new Error('Este avance ya utilizó su marca de “no corresponde”.');
+          instruction = getMarcarNoCorrespondeInstruction({ client: client.payer, agreement: agreementAddress, advanceIndex: index }, { programAddress: PROGRAM_ID as Address });
+        }
+      }
+      const result = await client.sendTransaction([instruction]);
+      const txSignature = String(result.context.signature);
+      setSignature(txSignature);
+      const verified = await waitForAdvance(client, contract, hash, 45_000, index, action, advance.deliveryCount, advance.notApplicableMarks);
+      if (!verified) throw new Error(`La transacción ${txSignature} se envió, pero no pudimos confirmar el nuevo estado del avance. Revisa Devnet antes de reintentar.`);
+      setChainAgreement(verified);
+      if (action === 'deliver') setDeliveryHashDrafts((current) => ({ ...current, [index]: '' }));
+      if (action === 'not_applicable') {
+        const reason = notApplicableReasonDrafts[index].trim();
+        setNotApplicableReasonDrafts((current) => ({ ...current, [index]: '' }));
+        if (!supabase || !profile) {
+          setError(`La marca quedó confirmada en Devnet, pero no se guardó el criterio en Supabase. Transacción: ${txSignature}`);
+        } else {
+          const { error: logError } = await supabase.from('contract_messages').insert({
+            contract_id: contract.id,
+            author_user_id: profile.user_id,
+            body: `Criterio no cumplido · avance ${index + 1}: ${reason} · transacción ${txSignature}`,
+          });
+          if (logError) setError(`La marca quedó confirmada en Devnet, pero no se guardó el criterio en Supabase. Transacción: ${txSignature}`);
+        }
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo actualizar el avance en Devnet.');
+    } finally {
+      transactionLock.current = false;
+      setChainBusy(false);
+    }
+  }
+
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!supabase || !contract || !profile || !messageDraft.trim() || messageBusy) return;
@@ -344,6 +416,11 @@ export function ProjectContract({ id }: { id: string }) {
   const visibleStatus = chainAgreement
     ? (['published', 'accepted', 'funded', 'paused', 'disputed', 'closed'][chainAgreement.state] ?? 'published')
     : contract.status;
+  const firstUnapprovedIndex = chainAgreement?.advances.findIndex((advance) => advance.state !== 2) ?? -1;
+  const pendingAdvanceIndex = firstUnapprovedIndex >= 0 && chainAgreement?.advances[firstUnapprovedIndex]?.state === 0 ? firstUnapprovedIndex : -1;
+  const deliveredAdvanceIndex = chainAgreement?.advances.findIndex((advance) => advance.state === 1) ?? -1;
+  const actionableAdvanceIndex = isFreelancer ? pendingAdvanceIndex : isClient ? deliveredAdvanceIndex : -1;
+  const nextActionText = getNextActionText(isFreelancer, isClient, contract.status, chainAgreement, pendingAdvanceIndex, deliveredAdvanceIndex);
 
   const mainAction = isFreelancer && contract.status === 'client_claimed'
     ? { label: confirming ? 'Guardando…' : 'Confirmar wallet del cliente', disabled: confirming, run: () => void confirmWallet() }
@@ -353,13 +430,16 @@ export function ProjectContract({ id }: { id: string }) {
         ? { label: chainReason === 'verified' ? 'Aceptar contrato' : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void acceptOnChain() }
         : isClient && chainAgreement?.state === 1
           ? { label: chainReason === 'verified' ? 'Depositar primer 50%' : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void depositTranche() }
+          : isFreelancer && chainAgreement?.state === 2 && actionableAdvanceIndex >= 0
+            ? { label: chainReason === 'verified' ? `Registrar entrega · avance ${actionableAdvanceIndex + 1}` : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.freelancer_wallet || !isValidDeliveryHash(deliveryHashDrafts[actionableAdvanceIndex] ?? ''), run: () => void advanceAction(actionableAdvanceIndex, 'deliver') }
+            : isClient && chainAgreement?.state === 2 && actionableAdvanceIndex >= 0
+              ? { label: chainReason === 'verified' ? `Aprobar avance ${actionableAdvanceIndex + 1}` : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void advanceAction(actionableAdvanceIndex, 'approve') }
           : null;
 
   return <section className="auth-card workspace-card project-contract">
     <div className="project-flow">
-    <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span></div><p className="sync-indicator" role="status">{syncState === 'live' ? '● Conectado: los cambios se comparten en vivo' : syncState === 'connecting' ? 'Conectando con la otra parte…' : 'Sin conexión en vivo; actualiza para ver cambios recientes.'}</p><p className="next-action">{isFreelancer ? (contract.status === 'client_claimed' ? 'Te toca confirmar la wallet del cliente.' : chainAgreement?.state === 0 ? 'El contrato está publicado. El cliente puede leerlo y aceptarlo.' : chainAgreement?.state === 1 ? 'El cliente ya aceptó el contrato en Devnet.' : 'Revisa el acuerdo y comparte el enlace con el cliente.') : chainAgreement?.state === 0 ? 'Lee el contrato, confirma que coincide con su hash y acéptalo con tu wallet.' : chainAgreement?.state === 1 ? 'Aceptaste el contrato en Devnet.' : 'Revisa el contrato y la invitación.'}</p><div className="money-summary"><div><span>Depositado</span><strong>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount) : '0 USDC'}</strong></div><div><span>Aprobado</span><strong>{chainAgreement?.claimableAmount ? formatTokenAmount(chainAgreement.claimableAmount) : '0 USDC'}</strong></div><div><span>Retirado</span><strong>{chainAgreement?.withdrawnAmount ? formatTokenAmount(chainAgreement.withdrawnAmount) : '0 USDC'}</strong></div><div><span>Pendiente</span><strong>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount - (chainAgreement.withdrawnAmount ?? 0n) - (chainAgreement.claimableAmount ?? 0n)) : '0 USDC'}</strong></div></div><p className="deadline-note">Total: {total} USDC · plazo de entrega: {contract.terms.deliveryDays ?? '—'} días · revisión: {contract.terms.reviewWindowSeconds ?? '—'} segundos</p></div>
+    <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span></div><p className="sync-indicator" role="status">{syncState === 'live' ? '● Conectado: los cambios se comparten en vivo' : syncState === 'connecting' ? 'Conectando con la otra parte…' : 'Sin conexión en vivo; actualiza para ver cambios recientes.'}</p><p className="next-action">{nextActionText}</p><div className="money-summary"><div><span>Depositado</span><strong>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount) : '0 USDC'}</strong></div><div><span>Aprobado</span><strong>{chainAgreement?.claimableAmount ? formatTokenAmount(chainAgreement.claimableAmount) : '0 USDC'}</strong></div><div><span>Retirado</span><strong>{chainAgreement?.withdrawnAmount ? formatTokenAmount(chainAgreement.withdrawnAmount) : '0 USDC'}</strong></div><div><span>Pendiente</span><strong>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount - (chainAgreement.withdrawnAmount ?? 0n) - (chainAgreement.claimableAmount ?? 0n)) : '0 USDC'}</strong></div></div><p className="deadline-note">Total: {total} USDC · plazo de entrega: {contract.terms.deliveryDays ?? '—'} días · revisión: {contract.terms.reviewWindowSeconds ?? '—'} segundos</p></div>
     <div className="project-content">
-    <div className="project-sticky-summary"><div className="auth-title-row"><div><p className="eyebrow auth-eyebrow">CONTRATO #{contract.contract_number}</p><h1>{contract.title}</h1></div><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span></div><p className="sync-indicator" role="status">{syncState === 'live' ? '● Conectado: los cambios se comparten en vivo' : syncState === 'connecting' ? 'Conectando con la otra parte…' : 'Sin conexión en vivo; actualiza para ver cambios recientes.'}</p><p className="next-action">{isFreelancer ? (contract.status === 'client_claimed' ? 'Te toca confirmar la wallet del cliente.' : chainAgreement?.state === 0 ? 'El contrato está publicado. El cliente puede leerlo y aceptarlo.' : chainAgreement?.state === 1 ? 'El cliente ya aceptó el contrato en Devnet.' : 'Revisa el acuerdo y comparte el enlace con el cliente.') : chainAgreement?.state === 0 ? 'Lee el contrato, confirma que coincide con su hash y acéptalo con tu wallet.' : chainAgreement?.state === 1 ? 'Aceptaste el contrato en Devnet.' : 'Revisa el contrato y la invitación.'}</p><div className="money-summary"><div><span>Precio total</span><strong>{total} USDC prueba</strong></div><div><span>Custodia prevista</span><strong>{visibleStatus === 'funded' ? `${deposited} USDC` : 'Sin depósito confirmado'}</strong></div><div><span>Aprobado / retirado</span><strong>No disponible</strong></div><div><span>Pendiente</span><strong>{visibleStatus === 'funded' ? `${deposited} USDC` : visibleStatus === 'accepted' || visibleStatus === 'published' ? `${total} USDC sin depositar` : 'Sin publicar'}</strong></div></div></div>
 
     {error && <div className="auth-message auth-message-error" role="alert"><p>{error}</p></div>}
     <details className="contract-document" open><summary>Texto del contrato</summary><div><p>{contract.description}</p><div className="terms-row"><span>Depósito previsto</span><strong>{deposited} USDC de prueba · 1 tramo</strong></div><div className="terms-row"><span>Avances</span><strong>{contract.terms.advanceCount} · {advanceAmount} USDC cada uno</strong></div><div className="terms-row"><span>Plazo de revisión</span><strong>{contract.terms.reviewWindowSeconds} segundos</strong></div><div className="terms-row"><span>Entrega total</span><strong>{contract.terms.deliveryDays} días (condición del contrato)</strong></div>{contract.terms.advances?.map((advance, index) => <article className="preview-advance" key={index}><h2>Avance {index + 1}</h2><p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios:</strong> {advance.acceptanceCriteria}</p><p><strong>Cantidad y formato:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días desde el inicio</p></article>)}<p><strong>Cambios incluidos:</strong> {contract.terms.includedChanges}</p><p><strong>Licencias:</strong> {contract.terms.licenseTerms}</p><p><strong>Si el cliente no responde:</strong> {contract.terms.noResponseConsequence}</p><p><strong>Si no se entrega:</strong> {contract.terms.noDeliveryConsequence}</p></div></details>
@@ -376,8 +456,23 @@ export function ProjectContract({ id }: { id: string }) {
     {isClient && chainAgreement?.state === 1 && chainReason !== 'verified' && <ChainComingSoon label="Depositar el primer 50%" reason={chainReason} />}
     {visibleStatus === 'funded' && <div className="auth-message"><p>La cuenta del acuerdo muestra el tramo fondeado en Devnet.</p></div>}
     {signature && <div className="auth-message" role="status"><p>Transacción enviada. Puedes revisar su confirmación en <a href={`https://explorer.solana.com/tx/${signature}?cluster=devnet`} target="_blank" rel="noreferrer">Solana Explorer</a>.</p></div>}
-    <section className="project-advances"><h2>Avances del proyecto</h2>{contract.terms.advances?.map((advance, index) => <article className="project-advance" key={index}><div className="advance-heading"><h3>Avance {index + 1}</h3><span className="status-pill">Próximamente</span></div><p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios de aceptación:</strong> {advance.acceptanceCriteria}</p><p><strong>Formato y cantidad:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días</p><button className="button button-secondary" disabled>Próximamente</button></article>)}</section>
-    <section className="project-chat"><h2>Actualizaciones y comentarios</h2><div className="message-list" aria-live="polite">{messages.length === 0 ? <p className="muted-copy">Aún no hay mensajes en este espacio.</p> : messages.map((message) => <article className={`chat-message ${message.author_user_id === profile?.user_id ? 'chat-message-mine' : ''}`} key={message.id}><p>{message.body}</p><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></article>)}</div><form className="message-form" onSubmit={(event) => void sendMessage(event)}><label className="sr-only" htmlFor="project-message">Escribe una actualización o comentario</label><textarea id="project-message" value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} maxLength={4000} placeholder="Escribe una actualización o comentario…" /><button className="button button-primary" disabled={messageBusy || !messageDraft.trim()}>{messageBusy ? 'Guardando…' : 'Enviar mensaje'}</button></form></section>
+    <section className="project-advances"><h2>Avances del proyecto</h2>{contract.terms.advances?.map((advance, index) => {
+      const onChain = chainAgreement?.advances[index];
+      const selected = index === actionableAdvanceIndex;
+      const stateLabel = onChain ? ['Pendiente', 'Entregado', 'Aprobado'][onChain.state] ?? 'Estado desconocido' : 'Próximamente';
+      return <article className="project-advance" key={index}>
+        <div className="advance-heading"><h3>Avance {index + 1}</h3><span className="status-pill">{stateLabel}</span></div>
+        <p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios de aceptación:</strong> {advance.acceptanceCriteria}</p>
+        <p><strong>Formato y cantidad:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días · <strong>Pago al aprobar:</strong> {advanceAmount} USDC</p>
+        {onChain?.state === 1 && <><p><strong>Entregado:</strong> {new Date(Number(onChain.deliveredAt) * 1000).toLocaleString()} · <strong>SHA-256:</strong> <code className="advance-hash">{Array.from(onChain.deliveryHash, (byte) => byte.toString(16).padStart(2, '0')).join('')}</code></p>{onChain.notApplicableMarks > 0 && <p>La marca “no corresponde” ya fue utilizada en este avance.</p>}</>}
+        {isFreelancer && chainAgreement?.state === 2 && onChain?.state === 0 && selected && <div className="advance-action-fields"><label htmlFor={`delivery-hash-${index}`}>SHA-256 de la entrega <span>(en Fase 2 se calculará al subir el archivo)</span></label><input id={`delivery-hash-${index}`} inputMode="text" autoComplete="off" maxLength={64} spellCheck={false} placeholder="64 caracteres hexadecimales" value={deliveryHashDrafts[index] ?? ''} onChange={(event) => setDeliveryHashDrafts((current) => ({ ...current, [index]: event.target.value }))} /><small>La acción principal registra este hash en Devnet. No se simula una subida de archivo.</small></div>}
+        {isClient && chainAgreement?.state === 2 && onChain?.state === 1 && selected && <div className="advance-action-fields"><label htmlFor={`not-applicable-${index}`}>Si no corresponde, indica qué criterio del contrato incumple</label><textarea id={`not-applicable-${index}`} maxLength={1000} value={notApplicableReasonDrafts[index] ?? ''} onChange={(event) => setNotApplicableReasonDrafts((current) => ({ ...current, [index]: event.target.value }))} /><button className="button button-secondary" type="button" disabled={chainBusy || chainReason !== 'verified' || (notApplicableReasonDrafts[index]?.trim().length ?? 0) < 8 || onChain.notApplicableMarks > 0 || connected?.account.address !== contract.client_wallet} onClick={() => void advanceAction(index, 'not_applicable')}>Marcar “no corresponde”</button></div>}
+        {!onChain && <p className="muted-copy">El estado y las acciones del avance aparecerán cuando el acuerdo esté fondeado en Devnet.</p>}
+        {onChain && !selected && onChain.state !== 2 && <p className="muted-copy">Espera a que se complete el paso anterior para actuar en este avance.</p>}
+        {chainReason !== 'verified' && chainAgreement?.state === 2 && <p className="muted-copy">Acciones deshabilitadas: {getProgramStatusMessage(chainReason)}</p>}
+      </article>;
+    })}</section>
+    <section className="project-chat"><h2>Actualizaciones y comentarios</h2><div className="message-list" aria-live="polite">{messages.length === 0 ? <p className="muted-copy">Aún no hay mensajes en este espacio.</p> : messages.map((message) => <article className={`chat-message ${message.author_user_id === profile?.user_id ? 'chat-message-mine' : ''}`} key={message.id}><p>{message.body}</p><time dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time></article>)}</div><form className="message-form" onSubmit={(event) => void sendMessage(event)}><label className="sr-only" htmlFor="project-message">Escribe una actualización o comentario</label><textarea id="project-message" value={messageDraft} onChange={(event) => setMessageDraft(event.target.value)} maxLength={4000} placeholder="Escribe una actualización o comentario…" /><button className="button button-secondary" disabled={messageBusy || !messageDraft.trim()}>{messageBusy ? 'Guardando…' : 'Enviar mensaje'}</button></form></section>
     {!isFreelancer && !isClient && <div className="auth-message auth-message-error" role="alert"><p>Tu perfil no aparece como una de las partes de este contrato.</p></div>}
     <Link className="text-button workspace-back" href="/contratos">Volver a mis contratos</Link>
     </div><aside className="project-side-panel"><span className="field-label">RESUMEN DEL PROYECTO</span><strong>Contrato #{contract.contract_number}</strong><span className="status-pill">{STATUS[visibleStatus] ?? 'Pendiente'}</span><div className="side-money"><span>Total <b>{total} USDC</b></span><span>Depositado <b>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount) : '0 USDC'}</b></span><span>Aprobado <b>{chainAgreement?.claimableAmount ? formatTokenAmount(chainAgreement.claimableAmount) : '0 USDC'}</b></span><span>Retirado <b>{chainAgreement?.withdrawnAmount ? formatTokenAmount(chainAgreement.withdrawnAmount) : '0 USDC'}</b></span><span>Pendiente <b>{chainAgreement?.fundedAmount ? formatTokenAmount(chainAgreement.fundedAmount - (chainAgreement.withdrawnAmount ?? 0n) - (chainAgreement.claimableAmount ?? 0n)) : '0 USDC'}</b></span></div><span className="side-deadline">Plazo: {contract.terms.deliveryDays ?? '—'} días</span>{mainAction ? <button className="button button-primary" disabled={mainAction.disabled} onClick={mainAction.run}>{mainAction.label}</button> : <button className="button button-secondary" disabled>Próximamente</button>}</aside>
@@ -431,7 +526,8 @@ function getProgramStatusMessage(reason: string): string {
   }
 }
 
-type ChainAgreementView = { state: number; contractHash: string; address: Address; fundedAmount: bigint; claimableAmount: bigint; withdrawnAmount: bigint; advances: Array<{ state: number }> };
+type ChainAdvanceView = { state: number; deliveryHash: Uint8Array; deliveredAt: bigint; deliveryCount: number; notApplicableMarks: number; withdrawn: boolean };
+type ChainAgreementView = { state: number; contractHash: string; address: Address; fundedAmount: bigint; claimableAmount: bigint; withdrawnAmount: bigint; advances: ChainAdvanceView[] };
 
 type RpcAccountValue = { data: [string, 'base64']; executable: boolean; owner: string } | null;
 type RpcAccountResult = { result?: { value: RpcAccountValue }; error?: { code?: number } };
@@ -526,7 +622,14 @@ async function readAgreement(client: AppClient, contract: ContractRow, expectedH
   if (mismatches.length) {
     throw new Error(`El acuerdo de Devnet ya existe, pero no coincide en: ${mismatches.join(', ')}. No aceptes ni publiques otra transacción; revisa ese contrato o crea uno nuevo.`);
   }
-  return { state: Number(data.state), contractHash: actualHash, address: agreementAddress, fundedAmount: data.fundedAmount, claimableAmount: data.claimableAmount, withdrawnAmount: data.withdrawnAmount, advances: data.advances.map(({ state }) => ({ state: Number(state) })) };
+  return {
+    state: Number(data.state), contractHash: actualHash, address: agreementAddress,
+    fundedAmount: data.fundedAmount, claimableAmount: data.claimableAmount, withdrawnAmount: data.withdrawnAmount,
+    advances: data.advances.map((advance) => ({
+      state: Number(advance.state), deliveryHash: Uint8Array.from(advance.deliveryHash), deliveredAt: advance.deliveredAt,
+      deliveryCount: advance.deliveryCount, notApplicableMarks: advance.notApplicableMarks, withdrawn: advance.withdrawn,
+    })),
+  };
 }
 
 async function waitForAgreement(client: AppClient, contract: ContractRow, hash: string, timeoutMs: number, desiredState: number): Promise<ChainAgreementView | null> {
@@ -534,6 +637,31 @@ async function waitForAgreement(client: AppClient, contract: ContractRow, hash: 
   while (Date.now() - started < timeoutMs) {
     const agreement = await readAgreement(client, contract, hash);
     if (agreement?.state === desiredState) return agreement;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  return null;
+}
+
+async function waitForAdvance(
+  client: AppClient,
+  contract: ContractRow,
+  hash: string,
+  timeoutMs: number,
+  index: number,
+  action: 'deliver' | 'approve' | 'not_applicable',
+  previousDeliveryCount: number,
+  previousNotApplicableMarks: number,
+): Promise<ChainAgreementView | null> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const agreement = await readAgreement(client, contract, hash);
+    const advance = agreement?.advances[index];
+    const confirmed = action === 'deliver'
+      ? advance?.state === 1 && advance.deliveryCount === previousDeliveryCount + 1
+      : action === 'approve'
+        ? advance?.state === 2
+        : advance?.state === 0 && advance.notApplicableMarks === previousNotApplicableMarks + 1;
+    if (agreement && confirmed) return agreement;
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   return null;
@@ -576,4 +704,34 @@ function formatTokenAmount(amount: bigint): string {
   const whole = amount / 1_000_000n;
   const fraction = (amount % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
   return `${whole}${fraction ? `.${fraction}` : ''} USDC`;
+}
+
+function getNextActionText(
+  isFreelancer: boolean,
+  isClient: boolean,
+  contractStatus: string,
+  agreement: ChainAgreementView | null,
+  pendingAdvanceIndex: number,
+  deliveredAdvanceIndex: number,
+): string {
+  if (!agreement) {
+    if (contractStatus === 'client_claimed' && isFreelancer) return 'Te toca confirmar la wallet del cliente.';
+    if (contractStatus === 'wallet_confirmed' && isFreelancer) return 'Te toca publicar el contrato en Devnet.';
+    if (contractStatus === 'wallet_confirmed' && isClient) return 'Esperando que el freelancer publique el contrato.';
+    return 'Revisa el contrato y el estado de la invitación.';
+  }
+  if (agreement.state === 0) return isClient ? 'Lee el contrato y acéptalo con tu wallet.' : 'El contrato está publicado; el cliente puede aceptarlo.';
+  if (agreement.state === 1) return isClient ? 'Te toca depositar el primer 50%.' : 'El cliente ya aceptó el contrato en Devnet.';
+  if (agreement.state === 2) {
+    if (isFreelancer && pendingAdvanceIndex >= 0) return `Te toca registrar la entrega del avance ${pendingAdvanceIndex + 1}.`;
+    if (isClient && deliveredAdvanceIndex >= 0) return `Te toca revisar el avance ${deliveredAdvanceIndex + 1}.`;
+    if (isFreelancer && deliveredAdvanceIndex >= 0) return 'El avance está en revisión del cliente.';
+    return 'Esperando la siguiente entrega del freelancer.';
+  }
+  return `Estado del acuerdo: ${STATUS[['published', 'accepted', 'funded', 'paused', 'disputed', 'closed'][agreement.state]] ?? 'consulta Devnet'}.`;
+}
+
+function isValidDeliveryHash(value: string): boolean {
+  const normalized = value.trim();
+  return /^[0-9a-fA-F]{64}$/.test(normalized) && !/^0+$/.test(normalized);
 }

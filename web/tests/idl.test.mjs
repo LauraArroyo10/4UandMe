@@ -24,3 +24,17 @@ test('crear_acuerdo usa los argumentos esperados para la demo', () => {
   ]);
   assert.equal(100 * 10 ** 6, 100_000_000, '100 tokens corresponden a 100.000.000 unidades mínimas');
 });
+
+test('las instrucciones de avances del cliente generado identifican firmantes y argumentos', () => {
+  const expected = [
+    ['entregar_avance', 'freelancer', [['advance_index', 'u8'], ['delivery_hash', { array: ['u8', 32] }]]],
+    ['aprobar_avance', 'client', [['advance_index', 'u8']]],
+    ['marcar_no_corresponde', 'client', [['advance_index', 'u8']]],
+  ];
+  for (const [name, signer, args] of expected) {
+    const instruction = idl.instructions.find((item) => item.name === name);
+    assert.ok(instruction, `falta ${name} en el IDL`);
+    assert.equal(instruction.accounts.find((account) => account.name === signer)?.signer, true, `${name} debe exigir ${signer}`);
+    assert.deepEqual(instruction.args.map(({ name: argName, type }) => [argName, type]), args);
+  }
+});

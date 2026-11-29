@@ -124,6 +124,12 @@
 .advance-heading h3{margin:0;font-size:14px}
 .project-advance p{font-size:12px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
 .project-advance .button{width:auto}
+.advance-action-fields{display:grid;gap:7px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.advance-action-fields label{font-size:12px;font-weight:700;line-height:1.5}
+.advance-action-fields label span,.advance-action-fields small{font-size:10px;font-weight:400;color:var(--muted)}
+.advance-action-fields input,.advance-action-fields textarea{width:100%;min-width:0;padding:10px;border:1px solid var(--line);border-radius:5px;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
+.advance-action-fields textarea{min-height:72px;resize:vertical;font-family:inherit}
+.advance-hash{display:block;overflow-wrap:anywhere;font-size:10px;margin-top:4px}
 .message-list{display:grid;gap:10px;max-height:440px;overflow-y:auto;padding:12px;border:1px solid var(--line);border-radius:7px;background:#fafbfc}
 .muted-copy{font-size:12px;color:var(--muted)}
 .chat-message{justify-self:start;max-width:min(88%,560px);padding:11px 13px;border:1px solid var(--line);border-radius:12px 12px 12px 3px;background:#fff;overflow-wrap:anywhere}
