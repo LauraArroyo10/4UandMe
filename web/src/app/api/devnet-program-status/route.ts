@@ -55,6 +55,7 @@ async function getAccount(rpcUrl: string, address: string) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     cache: 'no-store',
+    signal: AbortSignal.timeout(10_000),
     body: JSON.stringify({ jsonrpc: '2.0', id: '4ume-devnet-program-check', method: 'getAccountInfo', params: [address, { commitment: 'finalized', encoding: 'base64' }] }),
   });
   if (!response.ok) throw new Error('RPC request failed');
