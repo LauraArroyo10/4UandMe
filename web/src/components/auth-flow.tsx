@@ -255,7 +255,15 @@ function WalletAuthFlow() {
                 if (current !== connectedAddress || output.account.address !== connectedAddress) {
                   throw new Error('La wallet devolvió una cuenta distinta a la seleccionada.');
                 }
-                return output;
+                return {
+                  ...output,
+                  account: {
+                    ...output.account,
+                    publicKey: Uint8Array.from(output.account.publicKey),
+                  },
+                  signedMessage: Uint8Array.from(output.signedMessage),
+                  signature: Uint8Array.from(output.signature),
+                };
               },
             }
           : {
