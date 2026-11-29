@@ -248,7 +248,7 @@ function WalletAuthFlow() {
       const { data, error } = await supabase.auth.signInWithWeb3({
         chain: 'solana',
         wallet: walletForSupabase,
-        statement: 'Firmo para verificar esta wallet e iniciar sesión en 4U&Me. Esta firma no es una transacción y no mueve fondos.',
+        statement: 'Firmo para iniciar sesion en 4U and Me. Esta firma no es una transaccion y no mueve fondos.',
       });
       if (error) throw error;
       if (!data.session) throw new Error('Supabase no devolvió una sesión autenticada.');
