@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { AccountRole, getAddressDecoder, getAddressEncoder, getProgramDerivedAddress, isAddress, type Address, type Instruction } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useClient } from '@solana/react';
@@ -10,6 +10,7 @@ import { fetchAgreement } from '@/generated/accounts';
 import { getAceptarAcuerdoInstruction, getAprobarAvanceInstruction, getCrearAcuerdoInstructionAsync, getDepositarTramoInstructionAsync, getEntregarAvanceInstruction, getMarcarNoCorrespondeInstruction } from '@/generated/instructions';
 import { findAgreementPda } from '@/generated/pdas';
 import { amountToBaseUnits, contractHashHex, type ContractTerms } from '@/lib/contracts';
+import { deliveryHashForFiles, hasExpectedFileSignature, MAX_PROJECT_FILE_BYTES, PRIVATE_FILES_BUCKET, projectFileFormat, validateProjectFileDescriptor } from '@/lib/file-validation';
 import type { ProfileRole } from '@/lib/onboarding';
 import { supabase } from '@/lib/supabase';
 import type { AppClient } from '@/app/providers';
@@ -40,6 +41,7 @@ type ContractRow = {
 };
 type Profile = { user_id: string; role: ProfileRole };
 type ContractMessage = { id: string; author_user_id: string; body: string; created_at: string };
+type AdvanceFileRow = { id: string; contract_id: string; advance_index: number; kind: 'preview' | 'final'; slot: number; storage_path: string; sha256: string; mime_type: string; size_bytes: number; uploaded_by: string; created_at: string };
 
 const STATUS: Record<string, string> = {
   draft: 'Borrador', invited: 'Invitación enviada', client_claimed: 'Wallet del cliente vinculada',
@@ -68,8 +70,14 @@ export function ProjectContract({ id }: { id: string }) {
   const [messages, setMessages] = useState<ContractMessage[]>([]);
   const [messageDraft, setMessageDraft] = useState('');
   const [messageBusy, setMessageBusy] = useState(false);
-  const [deliveryHashDrafts, setDeliveryHashDrafts] = useState<Record<number, string>>({});
   const [notApplicableReasonDrafts, setNotApplicableReasonDrafts] = useState<Record<number, string>>({});
+  const [advanceFiles, setAdvanceFiles] = useState<AdvanceFileRow[]>([]);
+  const [fileSchemaAvailable, setFileSchemaAvailable] = useState(false);
+  const [fileServiceAvailable, setFileServiceAvailable] = useState(false);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileError, setFileError] = useState('');
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const [downloadBusy, setDownloadBusy] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -91,6 +99,13 @@ export function ProjectContract({ id }: { id: string }) {
       else setContract(contractData as ContractRow);
       const { data: messageData } = await sb.from('contract_messages').select('id, author_user_id, body, created_at').eq('contract_id', id).order('created_at');
       if (active && messageData) setMessages(messageData as ContractMessage[]);
+      const { data: fileData, error: fileQueryError } = await sb.from('contract_advance_files')
+        .select('id, contract_id, advance_index, kind, slot, storage_path, sha256, mime_type, size_bytes, uploaded_by, created_at')
+        .eq('contract_id', id).order('advance_index').order('kind').order('slot');
+      if (active) {
+        setFileSchemaAvailable(!fileQueryError);
+        if (fileData) setAdvanceFiles(fileData as AdvanceFileRow[]);
+      }
       setLoading(false);
       channel = sb.channel(`contract-${id}-${data.session.user.id}`)
         .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'contracts', filter: `id=eq.${id}` }, () => {
@@ -101,6 +116,11 @@ export function ProjectContract({ id }: { id: string }) {
           const next = payload.new as ContractMessage;
           setMessages((current) => current.some((item) => item.id === next.id) ? current : [...current, next].sort((a, b) => a.created_at.localeCompare(b.created_at)));
         })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'contract_advance_files', filter: `contract_id=eq.${id}` }, () => {
+          void sb.from('contract_advance_files').select('id, contract_id, advance_index, kind, slot, storage_path, sha256, mime_type, size_bytes, uploaded_by, created_at')
+            .eq('contract_id', id).order('advance_index').order('kind').order('slot')
+            .then(({ data: refreshedFiles }) => { if (active && refreshedFiles) setAdvanceFiles(refreshedFiles as AdvanceFileRow[]); });
+        })
         .subscribe((status) => {
           if (!active) return;
           setSyncState(status === 'SUBSCRIBED' ? 'live' : status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED' ? 'offline' : 'connecting');
@@ -108,6 +128,29 @@ export function ProjectContract({ id }: { id: string }) {
     });
     return () => { active = false; if (channel) void sb.removeChannel(channel); };
   }, [id]);
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/project-files/status', { cache: 'no-store' })
+      .then((response) => response.json() as Promise<{ configured?: boolean }>)
+      .then((status) => { if (active) setFileServiceAvailable(status.configured === true); })
+      .catch(() => { if (active) setFileServiceAvailable(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !fileSchemaAvailable) return;
+    let active = true;
+    const refreshPreviewUrls = async () => {
+      const entries = await Promise.all(advanceFiles.filter((file) => file.kind === 'preview').map(async (file) => {
+        const { data, error: signedError } = await supabase!.storage.from(PRIVATE_FILES_BUCKET).createSignedUrl(file.storage_path, 300);
+        return signedError || !data ? null : [file.id, data.signedUrl] as const;
+      }));
+      if (active) setPreviewUrls(Object.fromEntries(entries.filter((entry): entry is readonly [string, string] => entry !== null)));
+    };
+    void refreshPreviewUrls();
+    return () => { active = false; };
+  }, [advanceFiles, fileSchemaAvailable]);
 
   useEffect(() => {
     if (!contract?.client_wallet) { setHash(''); return; }
@@ -344,14 +387,21 @@ export function ProjectContract({ id }: { id: string }) {
       );
       let instruction: Instruction;
       if (action === 'deliver') {
-        const inputHash = deliveryHashDrafts[index]?.trim().toLowerCase() ?? '';
-        if (!/^[0-9a-f]{64}$/.test(inputHash) || /^0+$/.test(inputHash)) throw new Error('Ingresa un SHA-256 de 64 caracteres hexadecimales, distinto de cero. En Fase 2 se calculará al subir el archivo.');
+        const terms = contract.terms.advances[index];
+        const quantity = Number(terms?.quantity);
+        const previewFiles = advanceFiles.filter((file) => file.advance_index === index && file.kind === 'preview');
+        const finalFiles = advanceFiles.filter((file) => file.advance_index === index && file.kind === 'final');
+        if (!fileSchemaAvailable || !fileServiceAvailable) throw new Error('Próximamente: aplica la migración privada de archivos y configura el acceso server-only.');
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100 || previewFiles.length !== quantity || finalFiles.length !== quantity) {
+          throw new Error(`Sube exactamente ${quantity} previews y ${quantity} archivos finales antes de registrar la entrega.`);
+        }
         if (advance.state !== 0 || (advance.deliveryCount !== 0 && !(advance.deliveryCount === 1 && advance.notApplicableMarks === 1))) throw new Error('Este avance no está Pendiente o ya no admite otra entrega.');
+        const deliveryHash = await deliveryHashForFiles(finalFiles.map(({ slot, sha256 }) => ({ slot, sha256 })), quantity);
         instruction = getEntregarAvanceInstruction({
           freelancer: client.payer,
           agreement: agreementAddress,
           advanceIndex: index,
-          deliveryHash: Uint8Array.from(inputHash.match(/.{2}/g)!, (byte) => Number.parseInt(byte, 16)),
+          deliveryHash: Uint8Array.from(deliveryHash.match(/.{2}/g)!, (byte) => Number.parseInt(byte, 16)),
         }, { programAddress: PROGRAM_ID as Address });
       } else {
         if (advance.state !== 1) throw new Error('El avance debe estar Entregado en Devnet.');
@@ -370,7 +420,6 @@ export function ProjectContract({ id }: { id: string }) {
       const verified = await waitForAdvance(client, contract, hash, 45_000, index, action, advance.deliveryCount, advance.notApplicableMarks);
       if (!verified) throw new Error(`La transacción ${txSignature} se envió, pero no pudimos confirmar el nuevo estado del avance. Revisa Devnet antes de reintentar.`);
       setChainAgreement(verified);
-      if (action === 'deliver') setDeliveryHashDrafts((current) => ({ ...current, [index]: '' }));
       if (action === 'not_applicable') {
         const reason = notApplicableReasonDrafts[index].trim();
         setNotApplicableReasonDrafts((current) => ({ ...current, [index]: '' }));
@@ -390,6 +439,76 @@ export function ProjectContract({ id }: { id: string }) {
     } finally {
       transactionLock.current = false;
       setChainBusy(false);
+    }
+  }
+
+  async function uploadAdvanceFiles(index: number, kind: 'preview' | 'final', selectedFiles: File[], replaceSlot?: number) {
+    if (!contract || !profile || !supabase || fileBusy || selectedFiles.length === 0) return;
+    setFileError('');
+    if (!fileSchemaAvailable || !fileServiceAvailable) { setFileError('Próximamente: falta aplicar la migración privada de archivos o configurar el servidor.'); return; }
+    if (profile.user_id !== contract.freelancer_user_id || connected?.account.address !== contract.freelancer_wallet) { setFileError('Conecta la wallet del freelancer de este contrato para subir archivos.'); return; }
+    const terms = contract.terms.advances[index];
+    const quantity = Number(terms?.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) { setFileError('La cantidad de archivos de este contrato no está soportada.'); return; }
+    const existingSlots = new Set(advanceFiles.filter((file) => file.advance_index === index && file.kind === kind).map((file) => file.slot));
+    const slots = replaceSlot ? [replaceSlot] : Array.from({ length: quantity }, (_, slot) => slot + 1).filter((slot) => !existingSlots.has(slot)).slice(0, selectedFiles.length);
+    if ((replaceSlot && selectedFiles.length !== 1) || slots.length !== selectedFiles.length) { setFileError(`Este avance requiere ${quantity} archivos ${kind === 'preview' ? 'de preview' : 'finales'}; ya no hay posiciones disponibles para los archivos seleccionados.`); return; }
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (!token) { setFileError('La sesión expiró. Vuelve a iniciar sesión.'); return; }
+    setFileBusy(true);
+    try {
+      for (const [fileIndex, file] of selectedFiles.entries()) {
+        const validationError = validateProjectFileDescriptor(file, terms.formats, MAX_PROJECT_FILE_BYTES);
+        if (validationError) throw new Error(validationError);
+        const format = projectFileFormat(file.name, terms.formats);
+        if (!format || !hasExpectedFileSignature(format, new Uint8Array(await file.arrayBuffer()))) throw new Error(`El contenido de “${file.name}” no coincide con el formato declarado.`);
+        const body = new FormData();
+        body.set('file', file);
+        body.set('kind', kind);
+        body.set('slot', String(slots[fileIndex]));
+        const response = await fetch(`/api/contracts/${contract.id}/advances/${index}/files`, {
+          method: 'POST', headers: { Authorization: `Bearer ${token}` }, body,
+        });
+        const result = await response.json() as { error?: string; file?: AdvanceFileRow };
+        if (!response.ok || !result.file) throw new Error(result.error ?? 'No se pudo subir el archivo privado.');
+        const saved = { ...result.file, size_bytes: Number(result.file.size_bytes) };
+        setAdvanceFiles((current) => [...current.filter((item) => !(item.advance_index === index && item.kind === kind && item.slot === saved.slot)), saved]);
+      }
+    } catch (cause) {
+      setFileError(cause instanceof Error ? cause.message : 'No se pudo validar o subir el archivo.');
+    } finally {
+      setFileBusy(false);
+    }
+  }
+
+  function handleAdvanceDrop(event: DragEvent<HTMLElement>, index: number, kind: 'preview' | 'final') {
+    event.preventDefault();
+    void uploadAdvanceFiles(index, kind, Array.from(event.dataTransfer.files));
+  }
+
+  function handleAdvanceFileSelection(event: ChangeEvent<HTMLInputElement>, index: number, kind: 'preview' | 'final', slot?: number) {
+    const selected = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    void uploadAdvanceFiles(index, kind, selected, slot);
+  }
+
+  async function downloadFinalFile(index: number, slot: number) {
+    if (!supabase || !contract || !chainAgreement || chainAgreement.advances[index]?.state !== 2) return;
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (!token) { setFileError('La sesión expiró. Vuelve a iniciar sesión.'); return; }
+    const key = `${index}-${slot}`;
+    setDownloadBusy(key); setFileError('');
+    try {
+      const response = await fetch(`/api/contracts/${contract.id}/advances/${index}/final/${slot}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const result = await response.json() as { error?: string; signedUrl?: string };
+      if (!response.ok || !result.signedUrl) throw new Error(result.error ?? 'El servidor no autorizó la descarga.');
+      window.location.assign(result.signedUrl);
+    } catch (cause) {
+      setFileError(cause instanceof Error ? cause.message : 'No se pudo descargar el archivo final.');
+    } finally {
+      setDownloadBusy(null);
     }
   }
 
@@ -431,7 +550,7 @@ export function ProjectContract({ id }: { id: string }) {
         : isClient && chainAgreement?.state === 1
           ? { label: chainReason === 'verified' ? 'Depositar primer 50%' : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void depositTranche() }
           : isFreelancer && chainAgreement?.state === 2 && actionableAdvanceIndex >= 0
-            ? { label: chainReason === 'verified' ? `Registrar entrega · avance ${actionableAdvanceIndex + 1}` : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.freelancer_wallet || !isValidDeliveryHash(deliveryHashDrafts[actionableAdvanceIndex] ?? ''), run: () => void advanceAction(actionableAdvanceIndex, 'deliver') }
+            ? { label: chainReason === 'verified' && fileSchemaAvailable && fileServiceAvailable ? `Registrar entrega · avance ${actionableAdvanceIndex + 1}` : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || !fileSchemaAvailable || !fileServiceAvailable || connected?.account.address !== contract.freelancer_wallet || !hasCompleteFileSet(advanceFiles, actionableAdvanceIndex, Number(contract.terms.advances[actionableAdvanceIndex]?.quantity)), run: () => void advanceAction(actionableAdvanceIndex, 'deliver') }
             : isClient && chainAgreement?.state === 2 && actionableAdvanceIndex >= 0
               ? { label: chainReason === 'verified' ? `Aprobar avance ${actionableAdvanceIndex + 1}` : 'Próximamente', disabled: chainBusy || chainReason !== 'verified' || connected?.account.address !== contract.client_wallet, run: () => void advanceAction(actionableAdvanceIndex, 'approve') }
           : null;
@@ -442,6 +561,7 @@ export function ProjectContract({ id }: { id: string }) {
     <div className="project-content">
 
     {error && <div className="auth-message auth-message-error" role="alert"><p>{error}</p></div>}
+    {fileError && <div className="auth-message auth-message-error" role="alert"><p>{fileError}</p></div>}
     <details className="contract-document" open><summary>Texto del contrato</summary><div><p>{contract.description}</p><div className="terms-row"><span>Depósito previsto</span><strong>{deposited} USDC de prueba · 1 tramo</strong></div><div className="terms-row"><span>Avances</span><strong>{contract.terms.advanceCount} · {advanceAmount} USDC cada uno</strong></div><div className="terms-row"><span>Plazo de revisión</span><strong>{contract.terms.reviewWindowSeconds} segundos</strong></div><div className="terms-row"><span>Entrega total</span><strong>{contract.terms.deliveryDays} días (condición del contrato)</strong></div>{contract.terms.advances?.map((advance, index) => <article className="preview-advance" key={index}><h2>Avance {index + 1}</h2><p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios:</strong> {advance.acceptanceCriteria}</p><p><strong>Cantidad y formato:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días desde el inicio</p></article>)}<p><strong>Cambios incluidos:</strong> {contract.terms.includedChanges}</p><p><strong>Licencias:</strong> {contract.terms.licenseTerms}</p><p><strong>Si el cliente no responde:</strong> {contract.terms.noResponseConsequence}</p><p><strong>Si no se entrega:</strong> {contract.terms.noDeliveryConsequence}</p></div></details>
 
     <section className="wallets-panel"><h2>Partes del acuerdo</h2><div><span className="field-label">FREELANCER</span><code>{contract.freelancer_wallet}</code></div><div><span className="field-label">CLIENTE</span><code>{contract.client_wallet ?? 'Todavía no vinculada'}</code></div><div><span className="field-label">MEDIADOR ASIGNADO</span><code>{contract.mediator_wallet}</code></div></section>
@@ -459,13 +579,25 @@ export function ProjectContract({ id }: { id: string }) {
     <section className="project-advances"><h2>Avances del proyecto</h2>{contract.terms.advances?.map((advance, index) => {
       const onChain = chainAgreement?.advances[index];
       const selected = index === actionableAdvanceIndex;
+      const expectedFileCount = Number(advance.quantity);
+      const previewFiles = advanceFiles.filter((file) => file.advance_index === index && file.kind === 'preview').sort((a, b) => a.slot - b.slot);
+      const finalFiles = advanceFiles.filter((file) => file.advance_index === index && file.kind === 'final').sort((a, b) => a.slot - b.slot);
       const stateLabel = onChain ? ['Pendiente', 'Entregado', 'Aprobado'][onChain.state] ?? 'Estado desconocido' : 'Próximamente';
       return <article className="project-advance" key={index}>
         <div className="advance-heading"><h3>Avance {index + 1}</h3><span className="status-pill">{stateLabel}</span></div>
         <p><strong>Entregables:</strong> {advance.deliverables}</p><p><strong>Criterios de aceptación:</strong> {advance.acceptanceCriteria}</p>
         <p><strong>Formato y cantidad:</strong> {advance.quantity} · {advance.formats.join(', ')}</p><p><strong>Plazo:</strong> {advance.dueDays} días · <strong>Pago al aprobar:</strong> {advanceAmount} USDC</p>
         {onChain?.state === 1 && <><p><strong>Entregado:</strong> {new Date(Number(onChain.deliveredAt) * 1000).toLocaleString()} · <strong>SHA-256:</strong> <code className="advance-hash">{Array.from(onChain.deliveryHash, (byte) => byte.toString(16).padStart(2, '0')).join('')}</code></p>{onChain.notApplicableMarks > 0 && <p>La marca “no corresponde” ya fue utilizada en este avance.</p>}</>}
-        {isFreelancer && chainAgreement?.state === 2 && onChain?.state === 0 && selected && <div className="advance-action-fields"><label htmlFor={`delivery-hash-${index}`}>SHA-256 de la entrega <span>(en Fase 2 se calculará al subir el archivo)</span></label><input id={`delivery-hash-${index}`} inputMode="text" autoComplete="off" maxLength={64} spellCheck={false} placeholder="64 caracteres hexadecimales" value={deliveryHashDrafts[index] ?? ''} onChange={(event) => setDeliveryHashDrafts((current) => ({ ...current, [index]: event.target.value }))} /><small>La acción principal registra este hash en Devnet. No se simula una subida de archivo.</small></div>}
+        {isFreelancer && chainAgreement?.state === 2 && onChain?.state === 0 && selected && <section className="advance-file-panel"><h4>Entrega privada · {previewFiles.length}/{expectedFileCount} previews · {finalFiles.length}/{expectedFileCount} finales</h4>
+          {(!fileSchemaAvailable || !fileServiceAvailable) ? <div className="chain-coming-soon"><div><strong>Archivos privados</strong><span>{!fileSchemaAvailable ? 'Falta aplicar la migración privada de archivos en Supabase.' : 'Falta configurar SUPABASE_SERVICE_ROLE_KEY solo en el servidor.'}</span></div><button className="button button-secondary" type="button" disabled>Próximamente</button></div> : <>
+            <div className="file-drop-grid">{(['preview', 'final'] as const).map((kind) => <label key={kind} className="file-dropzone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => handleAdvanceDrop(event, index, kind)}><strong>{kind === 'preview' ? 'Arrastra previews aquí' : 'Arrastra archivos finales aquí'}</strong><span>o toca para seleccionar · formatos: {advance.formats.join(', ')} · máximo 25 MB por archivo</span><input type="file" multiple accept={getAcceptAttribute(advance.formats)} disabled={fileBusy} onChange={(event) => handleAdvanceFileSelection(event, index, kind)} /></label>)}</div>
+            {(['preview', 'final'] as const).map((kind) => { const items = kind === 'preview' ? previewFiles : finalFiles; return <div className="advance-file-list" key={kind}><strong>{kind === 'preview' ? 'Previews privados' : 'Archivos finales bloqueados hasta aprobación'}</strong>{items.map((file) => <div className="advance-file-row" key={file.id}><span>Archivo {file.slot} · {formatFileSize(file.size_bytes)} · SHA-256 {file.sha256.slice(0, 12)}…</span>{kind === 'preview' && previewUrls[file.id] && <PreviewLink file={file} href={previewUrls[file.id]} />}{kind === 'final' && isClient && onChain?.state === 2 && <button className="button button-secondary" type="button" disabled={downloadBusy === `${index}-${file.slot}`} onClick={() => void downloadFinalFile(index, file.slot)}>{downloadBusy === `${index}-${file.slot}` ? 'Preparando descarga…' : `Descargar final ${file.slot}`}</button>}{isFreelancer && chainAgreement?.state === 2 && onChain?.state === 0 && <label className="file-replace">Reemplazar<input type="file" accept={getAcceptAttribute(advance.formats)} disabled={fileBusy} onChange={(event) => handleAdvanceFileSelection(event, index, kind, file.slot)} /></label>}</div>)}</div>; })}
+          </>}
+          {fileBusy && <p className="muted-copy">Validando y subiendo archivo privado…</p>}
+        </section>}
+        {isClient && previewFiles.length > 0 && <section className="advance-file-list"><strong>Previews del freelancer</strong>{previewFiles.map((file) => <div className="advance-file-row" key={file.id}><span>Preview {file.slot} · {formatFileSize(file.size_bytes)} · SHA-256 {file.sha256.slice(0, 12)}…</span>{previewUrls[file.id] ? <PreviewLink file={file} href={previewUrls[file.id]} /> : <span className="muted-copy">Creando enlace temporal…</span>}</div>)}</section>}
+        {isClient && finalFiles.length > 0 && onChain?.state !== 2 && <p className="muted-copy">El archivo final está privado y permanece bloqueado hasta que este avance aparezca Aprobado en Devnet.</p>}
+        {isClient && onChain?.state === 2 && finalFiles.length > 0 && <section className="advance-file-list"><strong>Archivos finales aprobados</strong>{finalFiles.map((file) => <div className="advance-file-row" key={file.id}><span>Final {file.slot} · {formatFileSize(file.size_bytes)} · SHA-256 {file.sha256.slice(0, 12)}…</span><button className="button button-secondary" type="button" disabled={downloadBusy === `${index}-${file.slot}`} onClick={() => void downloadFinalFile(index, file.slot)}>{downloadBusy === `${index}-${file.slot}` ? 'Preparando descarga…' : `Descargar final ${file.slot}`}</button></div>)}</section>}
         {isClient && chainAgreement?.state === 2 && onChain?.state === 1 && selected && <div className="advance-action-fields"><label htmlFor={`not-applicable-${index}`}>Si no corresponde, indica qué criterio del contrato incumple</label><textarea id={`not-applicable-${index}`} maxLength={1000} value={notApplicableReasonDrafts[index] ?? ''} onChange={(event) => setNotApplicableReasonDrafts((current) => ({ ...current, [index]: event.target.value }))} /><button className="button button-secondary" type="button" disabled={chainBusy || chainReason !== 'verified' || (notApplicableReasonDrafts[index]?.trim().length ?? 0) < 8 || onChain.notApplicableMarks > 0 || connected?.account.address !== contract.client_wallet} onClick={() => void advanceAction(index, 'not_applicable')}>Marcar “no corresponde”</button></div>}
         {!onChain && <p className="muted-copy">El estado y las acciones del avance aparecerán cuando el acuerdo esté fondeado en Devnet.</p>}
         {onChain && !selected && onChain.state !== 2 && <p className="muted-copy">Espera a que se complete el paso anterior para actuar en este avance.</p>}
@@ -731,7 +863,27 @@ function getNextActionText(
   return `Estado del acuerdo: ${STATUS[['published', 'accepted', 'funded', 'paused', 'disputed', 'closed'][agreement.state]] ?? 'consulta Devnet'}.`;
 }
 
-function isValidDeliveryHash(value: string): boolean {
-  const normalized = value.trim();
-  return /^[0-9a-fA-F]{64}$/.test(normalized) && !/^0+$/.test(normalized);
+function hasCompleteFileSet(files: AdvanceFileRow[], advanceIndex: number, quantity: number): boolean {
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) return false;
+  for (const kind of ['preview', 'final'] as const) {
+    const slots = files.filter((file) => file.advance_index === advanceIndex && file.kind === kind).map((file) => file.slot).sort((a, b) => a - b);
+    if (slots.length !== quantity || slots.some((slot, index) => slot !== index + 1)) return false;
+  }
+  return true;
+}
+
+function getAcceptAttribute(formats: string[]): string {
+  const extensions: Record<string, string[]> = { PDF: ['pdf'], DOCX: ['docx'], PNG: ['png'], JPG: ['jpg', 'jpeg'], MP4: ['mp4'], MP3: ['mp3'], ZIP: ['zip'], CSV: ['csv'], STEP: ['step', 'stp'], STL: ['stl'], OBJ: ['obj'], GLB: ['glb'] };
+  return formats.flatMap((format) => (extensions[format.toUpperCase()] ?? []).map((extension) => `.${extension}`)).join(',');
+}
+
+function formatFileSize(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 1024 * 1024 ? 2 : 1)} MB`;
+}
+
+function PreviewLink({ file, href }: { file: AdvanceFileRow; href: string }) {
+  if (file.mime_type.startsWith('image/')) return <a href={href} target="_blank" rel="noreferrer"><img className="preview-file-image" src={href} alt={`Preview ${file.slot}`} /></a>;
+  if (file.mime_type.startsWith('video/')) return <video className="preview-file-video" src={href} controls preload="metadata" />;
+  if (file.mime_type.startsWith('audio/')) return <audio src={href} controls preload="metadata" />;
+  return <a className="text-button" href={href} target="_blank" rel="noreferrer">Abrir preview temporal</a>;
 }
